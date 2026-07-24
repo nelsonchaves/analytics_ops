@@ -14,7 +14,12 @@ module AnalyticsOps
       RELATIVE_DATE = /\A(\d{1,4})daysAgo\z/
       MATCH_TYPES = %w[exact begins_with ends_with contains full_regexp partial_regexp].freeze
       NUMERIC_OPERATIONS = %w[equal less_than less_than_or_equal greater_than greater_than_or_equal].freeze
-      MAX_LIMIT = 100_000
+      GROUP_FILTERS = %w[and or not].freeze
+      MAX_FILTER_DEPTH = 8
+      MAX_FILTER_CHILDREN = 20
+      MAX_STANDARD_LIMIT = 250_000
+      MAX_REALTIME_LIMIT = 100_000
+      MAX_LIMIT = MAX_STANDARD_LIMIT
       INT64_RANGE = (-(2**63))..((2**63) - 1)
 
       attr_reader :name, :kind, :dimensions, :metrics, :date_ranges,
@@ -27,11 +32,12 @@ module AnalyticsOps
         @dimensions = api_names(dimensions, "dimensions", minimum: 0, maximum: realtime_kind?(kind) ? 4 : 9)
         @metrics = api_names(metrics, "metrics", minimum: 1, maximum: 10)
         @date_ranges = ranges(date_ranges)
-        @dimension_filter = string_filter(dimension_filter)
-        @metric_filter = numeric_filter(metric_filter)
+        @dimension_filter = filter_expression(dimension_filter, type: :dimension)
+        @metric_filter = filter_expression(metric_filter, type: :metric)
         @order_bys = orders(order_bys)
         @offset = integer(offset, "offset", minimum: 0, maximum: 1_000_000_000)
-        @limit = integer(limit, "limit", minimum: 1, maximum: MAX_LIMIT)
+        maximum_limit = realtime? ? MAX_REALTIME_LIMIT : MAX_STANDARD_LIMIT
+        @limit = integer(limit, "limit", minimum: 1, maximum: maximum_limit)
         validate_shape!
         freeze
       end
@@ -47,6 +53,21 @@ module AnalyticsOps
           dimensions:,
           metrics:,
           date_ranges: value,
+          dimension_filter:,
+          metric_filter:,
+          order_bys:,
+          offset:,
+          limit:
+        )
+      end
+
+      def with_pagination(offset:, limit:)
+        self.class.new(
+          name:,
+          kind:,
+          dimensions:,
+          metrics:,
+          date_ranges:,
           dimension_filter:,
           metric_filter:,
           order_bys:,
@@ -167,16 +188,73 @@ module AnalyticsOps
         RELATIVE_DATE.match(value)&.[](1)&.to_i
       end
 
-      def string_filter(value)
+      def filter_expression(value, type:, depth: 0)
         return nil if value.nil?
 
-        hash = string_hash(value, "dimension filter", %w[field match_type value case_sensitive])
+        invalid!("Report filter nesting is too deep") if depth > MAX_FILTER_DEPTH
+
+        hash = string_hash(value, "#{type} filter", filter_allowed_keys(type))
+        groups = GROUP_FILTERS.select { |key| hash.key?(key) }
+        return filter_group(hash, type:, depth:, groups:) unless groups.empty?
+
+        type == :dimension ? string_filter(hash) : numeric_filter(hash)
+      end
+
+      def filter_allowed_keys(type)
+        primitive = if type == :dimension
+                      %w[field match_type value case_sensitive in_list null]
+                    else
+                      %w[field operation value between null]
+                    end
+        GROUP_FILTERS + primitive
+      end
+
+      def filter_group(hash, type:, depth:, groups:)
+        invalid!("A filter expression requires exactly one of and, or, or not") unless groups.length == 1
+        invalid!("A filter group cannot include primitive filter fields") unless hash.keys == groups
+
+        operator = groups.first
+        child = hash.fetch(operator)
+        if operator == "not"
+          invalid!("not must contain one filter object") unless child.is_a?(Hash)
+
+          return Canonical.immutable("not" => filter_expression(child, type:, depth: depth + 1))
+        end
+        unless child.is_a?(Array) && child.length.between?(2, MAX_FILTER_CHILDREN)
+          invalid!("#{operator} must contain 2 to #{MAX_FILTER_CHILDREN} filter objects")
+        end
+
+        Canonical.immutable(
+          operator => child.map { |item| filter_expression(item, type:, depth: depth + 1) }
+        )
+      end
+
+      def string_filter(hash)
         field = hash.fetch("field") { invalid!("Missing filter field") }
+        unless valid_api_name?(field) && dimensions.include?(field)
+          invalid!("Dimension filter is invalid or references an unselected dimension")
+        end
+
+        shapes = [
+          hash.key?("match_type") || hash.key?("value"),
+          hash.key?("in_list"),
+          hash.key?("null")
+        ]
+        unless shapes.count(true) == 1
+          invalid!("Dimension filter requires exactly one string, in_list, or null condition")
+        end
+
+        return string_match_filter(hash, field) if shapes[0]
+        return in_list_filter(hash, field) if shapes[1]
+
+        null_filter(hash, field, type: :dimension)
+      end
+
+      def string_match_filter(hash, field)
         match_type = hash.fetch("match_type") { invalid!("Missing filter match_type") }
         filter_value = hash.fetch("value") { invalid!("Missing filter value") }
-        unless valid_api_name?(field) && dimensions.include?(field) && MATCH_TYPES.include?(match_type) &&
-               printable_string?(filter_value, maximum: 1_024)
-          invalid!("Dimension filter is invalid or references an unselected dimension")
+        unless MATCH_TYPES.include?(match_type) && printable_string?(filter_value, maximum: 1_024)
+          invalid!("Dimension string filter is invalid")
         end
 
         case_sensitive = hash.key?("case_sensitive") ? boolean(hash.fetch("case_sensitive"), "case_sensitive") : false
@@ -188,20 +266,65 @@ module AnalyticsOps
         )
       end
 
-      def numeric_filter(value)
-        return nil if value.nil?
+      def in_list_filter(hash, field)
+        values = hash.fetch("in_list")
+        unless values.is_a?(Array) && values.length.between?(1, 100) &&
+               values.all? { |value| printable_string?(value, maximum: 1_024) } &&
+               values.uniq.length == values.length
+          invalid!("Dimension in_list must contain 1 to 100 unique printable strings")
+        end
+        case_sensitive = hash.key?("case_sensitive") ? boolean(hash.fetch("case_sensitive"), "case_sensitive") : false
+        Canonical.immutable("field" => field, "in_list" => values, "case_sensitive" => case_sensitive)
+      end
 
-        hash = string_hash(value, "metric filter", %w[field operation value])
+      def numeric_filter(hash)
         field = hash.fetch("field") { invalid!("Missing metric filter field") }
+        unless valid_api_name?(field) && metrics.include?(field)
+          invalid!("Metric filter is invalid or references an unselected metric")
+        end
+
+        shapes = [
+          hash.key?("operation") || hash.key?("value"),
+          hash.key?("between"),
+          hash.key?("null")
+        ]
+        unless shapes.count(true) == 1
+          invalid!("Metric filter requires exactly one numeric, between, or null condition")
+        end
+
+        return numeric_comparison_filter(hash, field) if shapes[0]
+        return between_filter(hash, field) if shapes[1]
+
+        null_filter(hash, field, type: :metric)
+      end
+
+      def numeric_comparison_filter(hash, field)
         operation = hash.fetch("operation") { invalid!("Missing metric filter operation") }
         number = hash.fetch("value") { invalid!("Missing metric filter value") }
-        valid = valid_api_name?(field) && metrics.include?(field) && NUMERIC_OPERATIONS.include?(operation)
-        invalid!("Metric filter is invalid or references an unselected metric") unless valid
+        invalid!("Metric filter operation is invalid") unless NUMERIC_OPERATIONS.include?(operation)
         unless valid_numeric_filter_value?(number)
           invalid!("Metric filter value must be a finite int64 Integer or Float")
         end
 
         Canonical.immutable("field" => field, "operation" => operation, "value" => number)
+      end
+
+      def between_filter(hash, field)
+        bounds = hash.fetch("between")
+        unless bounds.is_a?(Array) && bounds.length == 2 && bounds.all? { |value| valid_numeric_filter_value?(value) }
+          invalid!("Metric between filter must contain two finite numeric values")
+        end
+        invalid!("Metric between lower bound must not exceed its upper bound") if bounds[0] > bounds[1]
+
+        Canonical.immutable("field" => field, "between" => bounds)
+      end
+
+      def null_filter(hash, field, type:)
+        invalid!("#{type} null filter must be true") unless hash.fetch("null") == true
+        allowed = %w[field null]
+        invalid!("#{type} null filter contains an unsupported option") unless (hash.keys - allowed).empty?
+
+        Canonical.immutable("field" => field, "null" => true)
       end
 
       def valid_numeric_filter_value?(number)

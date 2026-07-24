@@ -196,4 +196,82 @@ RSpec.describe AnalyticsOps::Reports::Definition do
       )
     end.to raise_error(AnalyticsOps::InvalidRequestError, /require a date range/)
   end
+
+  it "supports bounded nested filters, in-list filters, numeric ranges, and pagination copies" do
+    filtered = described_class.new(
+      name: "advanced",
+      kind: "standard",
+      dimensions: %w[country eventName],
+      metrics: %w[eventCount],
+      date_ranges: [{ "start_date" => "7daysAgo", "end_date" => "yesterday" }],
+      dimension_filter: {
+        "and" => [
+          { "field" => "country", "in_list" => %w[US CA] },
+          {
+            "not" => {
+              "field" => "eventName",
+              "match_type" => "contains",
+              "value" => "internal"
+            }
+          }
+        ]
+      },
+      metric_filter: { "field" => "eventCount", "between" => [1, 100] }
+    )
+
+    page = filtered.with_pagination(offset: 250_000, limit: 250_000)
+
+    expect(page.offset).to eq(250_000)
+    expect(page.limit).to eq(250_000)
+    expect(page.dimension_filter.dig("and", 0, "in_list")).to eq(%w[US CA])
+    expect(page.metric_filter.fetch("between")).to eq([1, 100])
+    expect(page).to be_frozen
+  end
+
+  it "rejects ambiguous, oversized, and excessively nested filter expressions" do
+    base = {
+      name: "advanced",
+      kind: "standard",
+      dimensions: %w[country],
+      metrics: %w[eventCount],
+      date_ranges: [{ "start_date" => "7daysAgo", "end_date" => "yesterday" }]
+    }
+
+    expect do
+      described_class.new(
+        **base,
+        dimension_filter: {
+          "field" => "country", "match_type" => "exact", "value" => "US", "in_list" => ["US"]
+        }
+      )
+    end.to raise_error(AnalyticsOps::InvalidRequestError, /exactly one/)
+    expect do
+      described_class.new(
+        **base,
+        dimension_filter: { "or" => 21.times.map { { "field" => "country", "null" => true } } }
+      )
+    end.to raise_error(AnalyticsOps::InvalidRequestError, /2 to 20/)
+
+    expression = { "field" => "country", "null" => true }
+    10.times { expression = { "not" => expression } }
+    expect { described_class.new(**base, dimension_filter: expression) }
+      .to raise_error(AnalyticsOps::InvalidRequestError, /nesting/)
+  end
+
+  it "rejects options that do not apply to a null filter" do
+    expect do
+      described_class.new(
+        name: "invalid_null",
+        kind: "standard",
+        dimensions: ["country"],
+        metrics: ["sessions"],
+        date_ranges: [{ "start_date" => "7daysAgo", "end_date" => "yesterday" }],
+        dimension_filter: {
+          "field" => "country",
+          "null" => true,
+          "case_sensitive" => true
+        }
+      )
+    end.to raise_error(AnalyticsOps::InvalidRequestError, /unsupported option/)
+  end
 end

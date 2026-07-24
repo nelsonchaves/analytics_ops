@@ -81,6 +81,10 @@ Examples:
 - “Compare traffic with the preceding 30 days.”
 - “Which landing pages have the most sessions?”
 - “Show totals across all configured properties.”
+- “Check every property for a large traffic drop.”
+- “Find report fields related to revenue.”
+- “Run an event-count report filtered to purchases.”
+- “Check whether my required data-redaction settings are enabled.”
 - “Audit my GA4 configuration and explain any drift.”
 - “Are events arriving in realtime?”
 
@@ -91,8 +95,21 @@ The AI can call these tools:
 - run doctor
 - read a normalized configuration snapshot
 - audit configuration drift
-- run overview, portfolio, and built-in reports
+- list built-in and configured report recipes
+- search property-aware dimensions and metrics
+- check report-field compatibility
+- run bounded built-in, configured, or one-off custom reports
+- run overview, generalized portfolio reports, and portfolio health
+- run deterministic traffic and data-quality health checks
+- audit experimental governance settings
+- read an aggregate Data API quota-access report without user email or IP
 - read realtime event counts
+- run a fixed cost-capped BigQuery recipe or configured aggregate funnel when
+  that optional feature is present
+
+There are 21 tools. Every one is explicitly marked read-only and
+non-destructive. BigQuery tools accept only fixed recipe or funnel names; they
+do not accept SQL.
 
 ## What the AI cannot do
 
@@ -103,6 +120,8 @@ The MCP server has no tools for:
 - create or update
 - delete or archive
 - reading a credential file or key path
+- reading user-email change history
+- arbitrary SQL
 
 Every tool is marked read-only and non-destructive in MCP metadata. Starting
 the server does not load a credential or contact Google. Google access begins
@@ -131,6 +150,7 @@ include:
 - property IDs
 - configuration values
 - traffic, event, and landing-page report rows
+- optional BigQuery recipe and aggregate funnel rows
 
 Connect only an AI account or workspace whose data policy is appropriate for
 your analytics information. Do not ask the model to repeat or store sensitive

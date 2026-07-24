@@ -4,6 +4,9 @@ module AnalyticsOps
   module Reports
     # Immutable normalized Data API response.
     class Result
+      MAX_ROWS = Definition::MAX_STANDARD_LIMIT
+      MAX_CELL_BYTES = 1_048_576
+
       attr_reader :name, :kind, :dimension_headers, :metric_headers, :headers, :rows, :row_count, :metadata
 
       def initialize(name:, kind:, dimension_headers:, metric_headers:, rows:, row_count:, metadata:)
@@ -59,13 +62,15 @@ module AnalyticsOps
       end
 
       def normalized_rows(values)
-        raise RemoteError, "Report result rows must be an array" unless values.is_a?(Array)
+        unless values.is_a?(Array) && values.length <= MAX_ROWS
+          raise RemoteError, "Report result rows must be a bounded array"
+        end
 
         normalized = values.map do |row|
           value = hash(row, "row")
           raise RemoteError, "Report result row fields do not match headers" unless value.keys.sort == headers.sort
-          unless value.values.all? { |item| valid_utf8?(item) }
-            raise RemoteError, "Report result row values must be valid UTF-8 strings"
+          unless value.values.all? { |item| valid_utf8?(item) && item.bytesize <= MAX_CELL_BYTES }
+            raise RemoteError, "Report result row values must be bounded valid UTF-8 strings"
           end
 
           value

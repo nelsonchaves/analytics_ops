@@ -43,7 +43,7 @@ analytics-ops audit
 The default path is `config/analytics_ops.yml`; the default profile is
 `production`. Change them with `--config` and `--profile`.
 
-## Complete example
+## Managed-settings example
 
 All identifiers below are fake:
 
@@ -163,6 +163,112 @@ must be omitted or empty for non-currency metrics.
 Identity is `parameter_name`. Scope, unit, and restricted-data classification
 are treated as immutable; Analytics Ops will not archive and recreate a
 conflicting metric.
+
+## Optional reporting and organization fields
+
+These fields improve reporting but do not create an ordinary mutation plan.
+
+### Labels
+
+Labels help identify profiles in a multi-property portfolio:
+
+```yaml
+labels:
+  client: Example client
+  brand: Example store
+  region: North America
+```
+
+A profile can contain up to 16 short label pairs. Labels are local and are
+never written to Google.
+
+### Saved reports
+
+Save a reusable Data API definition:
+
+```yaml
+reports:
+  purchases_by_country:
+    dimensions: [country, eventName]
+    metrics: [eventCount, totalUsers]
+    dimension_filter:
+      field: eventName
+      match_type: exact
+      value: purchase
+    order_bys:
+      - metric: eventCount
+        desc: true
+    limit: 500
+```
+
+`kind` defaults to `standard`. Standard reports default to the previous 28
+complete days. A realtime recipe uses `kind: realtime` and cannot contain date
+ranges or offsets.
+
+Definitions can contain nested boolean filters, in-list and null filters,
+numeric comparisons, up to four date ranges, and up to ten order clauses.
+Runtime validation is stricter than YAML shape alone: filters and ordering
+must reference selected fields. See [Reports](reports.md).
+
+### Health policy
+
+```yaml
+health:
+  expected_events: [page_view, purchase]
+  minimum_sessions: 100
+  traffic_drop_percent: 40
+  key_event_drop_percent: 30
+  unassigned_percent: 10
+  not_set_percent: 10
+```
+
+Every field is optional. See [Analytics health](health.md) for defaults and
+meaning.
+
+## Optional experimental read features
+
+Experimental sections require the literal acknowledgement
+`experimental: true`. They never become ordinary plan operations.
+
+### Governance
+
+```yaml
+governance:
+  experimental: true
+  enhanced_measurement_required: true
+  email_redaction_required: true
+  reporting_identity: blended
+  bigquery_link_required: true
+  expected_channel_groups:
+    - Primary channel group
+```
+
+The governance command reads Alpha Admin resources and checks only the
+expectations present here. See [Governance checks](governance.md).
+
+### BigQuery and funnels
+
+```yaml
+bigquery:
+  experimental: true
+  project_id: example-analytics-project
+  dataset: analytics_123456789
+  location: US
+  maximum_bytes_billed: 1000000000
+
+funnels:
+  checkout:
+    experimental: true
+    steps:
+      - name: Viewed product
+        event_name: view_item
+      - name: Purchased
+        event_name: purchase
+```
+
+BigQuery is an optional dependency and every query is cost-capped. Funnel
+names are local. Each funnel has 2 through 10 unique, ordered steps. See
+[BigQuery reports and funnels](bigquery.md).
 
 ## Environment variables
 

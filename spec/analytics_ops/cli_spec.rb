@@ -624,6 +624,7 @@ RSpec.describe AnalyticsOps::CLI do
   it "validates report dates as usage errors" do
     expect(run("report", "traffic", "--from", "2026-07-01").first).to eq(described_class::USAGE_ERROR)
     expect(run("realtime", "--last", "7").first).to eq(described_class::USAGE_ERROR)
+    expect(run("compatibility", "traffic", "--last", "7").first).to eq(described_class::USAGE_ERROR)
     expect(run("overview", "--last", "0").first).to eq(described_class::USAGE_ERROR)
   end
 
@@ -648,6 +649,243 @@ RSpec.describe AnalyticsOps::CLI do
     expect(status).to eq(described_class::SUCCESS)
     expect(output).to include("Portfolio overview", "production", "123456789", "15")
     expect(error).to be_empty
+  end
+
+  it "renders generalized portfolio report labels in human and CSV output" do
+    report = AnalyticsOps::Reports::Result.new(
+      name: "traffic_acquisition",
+      kind: "standard",
+      dimension_headers: ["country"],
+      metric_headers: ["sessions"],
+      rows: [{ "country" => "US", "sessions" => "10" }],
+      row_count: 1,
+      metadata: {}
+    )
+    collection = AnalyticsOps::Portfolio::Collection.new(
+      kind: "report",
+      name: "traffic",
+      date_ranges: [],
+      entries: [
+        AnalyticsOps::Portfolio::ProfileResult.new(
+          profile: "client_a",
+          property_id: "123456789",
+          labels: { "client" => "Example" },
+          status: "ok",
+          result: report.to_h,
+          error: nil
+        )
+      ]
+    )
+    portfolio = double("Portfolio", report: collection)
+    loader = ->(**) { portfolio }
+
+    human_status, human_output, = run("portfolio", "report", "traffic", portfolio_loader: loader)
+    csv_status, csv_output, = run("portfolio", "report", "traffic", "--csv", portfolio_loader: loader)
+
+    expect([human_status, csv_status]).to all(eq(described_class::SUCCESS))
+    expect(human_output).to include("client_a", "property 123456789", "client=Example", "country", "US", "10")
+    expect(csv_output.lines.first).to eq("profile,property_id,label_client,country,sessions\n")
+    expect(csv_output).to include("client_a,123456789,Example,US,10")
+    expect(portfolio).to have_received(:report)
+      .with("traffic", date_ranges: nil, concurrency: 4).twice
+  end
+
+  it "refuses a misleading partial portfolio CSV when any property failed" do
+    collection = AnalyticsOps::Portfolio::Collection.new(
+      kind: "report",
+      name: "traffic",
+      date_ranges: [],
+      entries: [
+        AnalyticsOps::Portfolio::ProfileResult.new(
+          profile: "client_b",
+          property_id: "987654321",
+          labels: {},
+          status: "error",
+          result: nil,
+          error: { "type" => "AuthorizationError", "message" => "Access denied" }
+        )
+      ]
+    )
+    portfolio = double("Portfolio", report: collection)
+
+    status, output, error = run(
+      "portfolio", "report", "traffic", "--csv",
+      portfolio_loader: ->(**) { portfolio }
+    )
+
+    expect(status).to eq(described_class::REMOTE_ERROR)
+    expect(output).to be_empty
+    expect(error).to include("use JSON to inspect isolated failures")
+  end
+
+  it "builds a property-validated custom report from simple repeatable options" do
+    workspace = double("Workspace", report: report_result)
+
+    status, output, error = run(
+      "report", "custom",
+      "--dimension", "eventName",
+      "--metric", "eventCount",
+      "--where", "eventName=purchase",
+      "--limit", "25",
+      workspace_loader: loader_for(workspace)
+    )
+
+    expect(status).to eq(described_class::SUCCESS)
+    expect(output).to include("calculator_completions")
+    expect(error).to be_empty
+    expect(workspace).to have_received(:report).with(
+      an_object_having_attributes(
+        name: "custom_report",
+        dimensions: ["eventName"],
+        metrics: ["eventCount"],
+        limit: 25,
+        dimension_filter: hash_including("field" => "eventName", "value" => "purchase")
+      )
+    )
+  end
+
+  it "lists recipes, searches report fields, and checks compatibility" do
+    recipes = AnalyticsOps::Reports::RecipeList.new(
+      recipes: [
+        AnalyticsOps::Reports::Recipe.new(
+          name: "traffic", kind: "standard", source: "built_in",
+          dimensions: ["country"], metrics: ["sessions"]
+        )
+      ]
+    )
+    fields = AnalyticsOps::Reports::FieldList.new(
+      property_id: "123456789",
+      query: "event",
+      kind: "metric",
+      fields: [
+        AnalyticsOps::Reports::Field.new(
+          api_name: "eventCount", ui_name: "Event count", description: "Events", category: "Event",
+          kind: "metric", custom_definition: false, deprecated_api_names: [], data_type: "type_integer",
+          expression: nil, blocked_reasons: []
+        )
+      ]
+    )
+    compatibility = AnalyticsOps::Reports::Compatibility.new(
+      report_name: "traffic_acquisition",
+      dimensions: [{ "api_name" => "country", "compatibility" => "compatible" }],
+      metrics: [{ "api_name" => "sessions", "compatibility" => "compatible" }]
+    )
+    workspace = double(
+      "Workspace",
+      report_recipes: recipes,
+      report_metadata: fields,
+      report_compatibility: compatibility
+    )
+    loader = loader_for(workspace)
+
+    reports_status, reports_output, = run("reports", workspace_loader: loader)
+    fields_status, fields_output, = run("fields", "event", "--kind", "metric", workspace_loader: loader)
+    compatible_status, compatible_output, = run(
+      "compatibility", "traffic", workspace_loader: loader
+    )
+
+    expect([reports_status, fields_status, compatible_status]).to all(eq(described_class::SUCCESS))
+    expect(reports_output).to include("traffic", "built_in")
+    expect(fields_output).to include("eventCount", "Event count")
+    expect(compatible_output).to include("is compatible")
+    expect(workspace).to have_received(:report_metadata).with(query: "event", kind: "metric")
+  end
+
+  it "exports all report rows only to an explicit bounded output path" do
+    receipt = AnalyticsOps::Reports::ExportResult.new(
+      path: "/tmp/traffic.csv",
+      rows: 12,
+      headers: %w[channel sessions]
+    )
+    workspace = double("Workspace", export_report: receipt)
+
+    status, output, error = run(
+      "report", "traffic", "--all", "--output", "/tmp/traffic.csv",
+      "--max-rows", "50", "--page-size", "25",
+      workspace_loader: loader_for(workspace)
+    )
+
+    expect(status).to eq(described_class::SUCCESS)
+    expect(output).to include("Exported 12 rows")
+    expect(error).to be_empty
+    expect(workspace).to have_received(:export_report).with(
+      "traffic",
+      path: "/tmp/traffic.csv",
+      date_ranges: nil,
+      page_size: 25,
+      max_rows: 50
+    )
+    expect(run("report", "traffic", "--all").first).to eq(described_class::USAGE_ERROR)
+  end
+
+  it "returns drift status for health and governance findings" do
+    health = instance_double(AnalyticsOps::Health::Result, healthy?: false, to_h: { "healthy" => false })
+    governance = instance_double(
+      AnalyticsOps::Governance::Result,
+      compliant?: false,
+      to_h: { "compliant" => false }
+    )
+    workspace = double("Workspace", health:, governance:)
+    loader = loader_for(workspace)
+
+    health_status, health_output, = run("health", "--json", workspace_loader: loader)
+    governance_status, governance_output, = run("governance", "--json", workspace_loader: loader)
+
+    expect([health_status, governance_status]).to all(eq(described_class::DRIFT))
+    expect(JSON.parse(health_output).fetch("healthy")).to be(false)
+    expect(JSON.parse(governance_output).fetch("compliant")).to be(false)
+  end
+
+  it "shows the actions and resources in human change history" do
+    history = AnalyticsOps::Governance::ChangeHistory.new(
+      property_id: "123456789",
+      events: [{
+        "id" => "change-1",
+        "change_time" => "2026-07-20T12:00:00Z",
+        "actor_type" => "user",
+        "changes_filtered" => false,
+        "changes" => [{
+          "action" => "updated",
+          "resource" => "properties/123456789/dataStreams/987654321"
+        }]
+      }]
+    )
+    workspace = double("Workspace", change_history: history)
+
+    status, output, error = run("changes", workspace_loader: loader_for(workspace))
+
+    expect(status).to eq(described_class::SUCCESS)
+    expect(output).to include("UPDATED", "properties/123456789/dataStreams/987654321")
+    expect(error).to be_empty
+  end
+
+  it "runs only named cost-capped BigQuery and configured funnel operations" do
+    raw = AnalyticsOps::BigQuery::Result.new(
+      name: "event_counts",
+      headers: ["event_count"],
+      rows: [{ "event_count" => 3 }],
+      bytes_processed: 100,
+      maximum_bytes_billed: 1_000
+    )
+    funnel = AnalyticsOps::BigQuery::Result.new(
+      name: "funnel_checkout",
+      headers: ["users"],
+      rows: [{ "users" => 2 }],
+      bytes_processed: 100,
+      maximum_bytes_billed: 1_000
+    )
+    workspace = double("Workspace", raw_report: raw, funnel:)
+    loader = loader_for(workspace)
+
+    raw_status, raw_output, = run("raw", "event_counts", "--limit", "50", workspace_loader: loader)
+    funnel_status, funnel_output, = run("funnel", "checkout", workspace_loader: loader)
+
+    expect([raw_status, funnel_status]).to all(eq(described_class::SUCCESS))
+    expect(raw_output).to include("100 bytes processed")
+    expect(funnel_output).to include("funnel_checkout")
+    expect(workspace).to have_received(:raw_report).with("event_counts", date_ranges: nil, limit: 50)
+    expect(workspace).to have_received(:funnel).with("checkout", date_ranges: nil)
+    expect(run("raw", "event_counts", "--compare").first).to eq(described_class::USAGE_ERROR)
   end
 
   it "accepts CSV only for report result commands" do
@@ -682,6 +920,12 @@ RSpec.describe AnalyticsOps::CLI do
     expect(run("doctor", "--service-account", __FILE__).first).to eq(described_class::USAGE_ERROR)
     expect(run("portfolio", "--connection", "primary").first).to eq(described_class::USAGE_ERROR)
     expect(run("profiles", "--profile", "production").first).to eq(described_class::USAGE_ERROR)
+    expect(run("connections", "--config", "other.yml").first).to eq(described_class::USAGE_ERROR)
+    expect(run("profiles", "--timeout", "5").first).to eq(described_class::USAGE_ERROR)
+    expect(run("schema", "--transport", "rest").first).to eq(described_class::USAGE_ERROR)
+    expect(run("report", "custom", "--metric", "bad-field").first).to eq(described_class::USAGE_ERROR)
+    expect(run("report", "custom", "--metric", "eventCount", "--limit", "0").first)
+      .to eq(described_class::USAGE_ERROR)
   end
 
   it "never prompts for non-interactive apply and requires --yes" do

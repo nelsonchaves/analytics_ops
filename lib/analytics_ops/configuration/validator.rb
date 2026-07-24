@@ -3,6 +3,8 @@
 # Strict configuration validation.
 
 require "uri"
+require_relative "validator_experimental"
+require_relative "validator_reporting"
 
 module AnalyticsOps
   module Configuration
@@ -10,7 +12,22 @@ module AnalyticsOps
     class Validator
       TOP_LEVEL_KEYS = %w[version profiles].freeze
       PROFILE_KEYS = %w[property_id streams retention google_signals key_events custom_dimensions custom_metrics
-                        manual_requirements].freeze
+                        manual_requirements labels reports health funnels bigquery governance].freeze
+      REPORT_KEYS = %w[
+        kind dimensions metrics date_ranges dimension_filter metric_filter order_bys limit
+      ].freeze
+      HEALTH_KEYS = %w[
+        expected_events minimum_sessions traffic_drop_percent key_event_drop_percent
+        unassigned_percent not_set_percent
+      ].freeze
+      GOVERNANCE_KEYS = %w[
+        enhanced_measurement_required email_redaction_required query_parameter_redaction_required
+        reporting_identity bigquery_link_required expected_channel_groups expected_calculated_metrics
+        expected_event_create_rules expected_event_edit_rules experimental
+      ].freeze
+      BIGQUERY_KEYS = %w[project_id dataset location maximum_bytes_billed experimental].freeze
+      FUNNEL_KEYS = %w[steps experimental].freeze
+      FUNNEL_STEP_KEYS = %w[name event_name].freeze
       STREAM_KEYS = %w[stream_id default_uri enhanced_measurement].freeze
       ENHANCED_MEASUREMENT_KEYS = %w[enabled experimental].freeze
       RETENTION_KEYS = %w[event_data user_data reset_on_new_activity].freeze
@@ -77,7 +94,13 @@ module AnalyticsOps
           custom_dimensions: validate_dimensions(profile.fetch("custom_dimensions", []), path),
           custom_metrics: validate_metrics(profile.fetch("custom_metrics", []), path),
           manual_requirements: validate_manual_requirements(profile.fetch("manual_requirements", []), path),
-          google_signals: validate_google_signals(profile["google_signals"], path)
+          google_signals: validate_google_signals(profile["google_signals"], path),
+          labels: validate_labels(profile.fetch("labels", {}), path),
+          reports: validate_reports(profile.fetch("reports", {}), path),
+          health: validate_health(profile["health"], path),
+          governance: validate_governance(profile["governance"], path),
+          bigquery: validate_bigquery(profile["bigquery"], path),
+          funnels: validate_funnels(profile.fetch("funnels", {}), path)
         )
       end
 
@@ -140,11 +163,13 @@ module AnalyticsOps
 
       def validate_key_events(raw, profile_path)
         path = "#{profile_path}.key_events"
+        validate_event_names(raw, path)
+      end
+
+      def validate_event_names(raw, path)
         values = array!(raw, path).map.with_index do |event_name, index|
-          string = string!(event_name, "#{profile_path}.key_events[#{index}]")
-          unless EVENT_NAME.match?(string)
-            raise ConfigurationError, "#{profile_path}.key_events[#{index}] is not a valid GA4 event name"
-          end
+          string = string!(event_name, "#{path}[#{index}]")
+          raise ConfigurationError, "#{path}[#{index}] is not a valid GA4 event name" unless EVENT_NAME.match?(string)
 
           string
         end
@@ -352,6 +377,19 @@ module AnalyticsOps
         return value if [true, false].include?(value)
 
         raise ConfigurationError, "#{path} must be true or false"
+      end
+
+      def integer!(value, path, minimum:, maximum:)
+        return value if value.is_a?(Integer) && value.between?(minimum, maximum)
+
+        raise ConfigurationError, "#{path} must be an integer between #{minimum} and #{maximum}"
+      end
+
+      def percentage!(value, path)
+        valid = (value.is_a?(Integer) || value.is_a?(Float)) && value.finite? && value.between?(0, 100)
+        return value.to_f if valid
+
+        raise ConfigurationError, "#{path} must be a finite number between 0 and 100"
       end
 
       def id!(value, path)

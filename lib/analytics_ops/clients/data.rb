@@ -1,9 +1,13 @@
 # frozen_string_literal: true
 
+require_relative "data_result_normalization"
+
 module AnalyticsOps
   module Clients
     # Narrow adapter around Google's generated Data API client.
     class Data
+      include DataResultNormalization
+
       PACKAGE_REQUIREMENT = Gem::Requirement.new("~> 0.9.0")
       MATCH_TYPES = {
         "exact" => :EXACT,
@@ -72,10 +76,51 @@ module AnalyticsOps
         definitions.zip(reports).map { |definition, report| normalize_result(definition, report) }.freeze
       end
 
+      def metadata(property_id)
+        property = property_name(property_id)
+        @metadata_cache ||= {}
+        @metadata_cache[property] ||= begin
+          response = invoke(:get_metadata, name: "#{property}/metadata")
+          Reports::Metadata.new(
+            property_id:,
+            dimensions: array_field(response, :dimensions).map { |value| normalize_field(value, "dimension") },
+            metrics: array_field(response, :metrics).map { |value| normalize_field(value, "metric") }
+          )
+        end
+      end
+
+      def check_compatibility(property_id, definition)
+        unless definition.is_a?(Reports::Definition) && !definition.realtime?
+          raise InvalidRequestError, "compatibility requires a standard report definition"
+        end
+
+        response = invoke(
+          :check_compatibility,
+          property: property_name(property_id),
+          dimensions: definition.dimensions.map { |name| { name: } },
+          metrics: definition.metrics.map { |name| { name: } },
+          dimension_filter: filter_request(definition.dimension_filter),
+          metric_filter: filter_request(definition.metric_filter)
+        )
+        dimensions = compatibility_entries(response, :dimension_compatibilities)
+        metrics = compatibility_entries(response, :metric_compatibilities)
+        unless compatibility_names(dimensions) == definition.dimensions.sort &&
+               compatibility_names(metrics) == definition.metrics.sort
+          raise RemoteError, "Google Data API returned compatibility fields that do not match the request"
+        end
+
+        Reports::Compatibility.new(
+          report_name: definition.name,
+          dimensions:,
+          metrics:
+        )
+      end
+
       def available?
         generated_client = translate_errors { client }
         generated_client.respond_to?(:run_report) && generated_client.respond_to?(:run_realtime_report) &&
-          generated_client.respond_to?(:batch_run_reports)
+          generated_client.respond_to?(:batch_run_reports) && generated_client.respond_to?(:get_metadata) &&
+          generated_client.respond_to?(:check_compatibility)
       end
 
       def compatibility
@@ -132,7 +177,7 @@ module AnalyticsOps
           dimensions: definition.dimensions.map { |name| { name: } },
           metrics: definition.metrics.map { |name| { name: } },
           dimension_filter: filter_request(definition.dimension_filter),
-          metric_filter: metric_filter_request(definition.metric_filter),
+          metric_filter: filter_request(definition.metric_filter),
           order_bys: definition.order_bys.map { |order| order_request(order) },
           limit: definition.limit,
           return_property_quota: true
@@ -142,36 +187,60 @@ module AnalyticsOps
       def filter_request(filter)
         return nil unless filter
 
-        {
-          filter: {
-            field_name: filter.fetch("field"),
-            string_filter: {
-              match_type: MATCH_TYPES.fetch(filter.fetch("match_type")),
-              value: filter.fetch("value"),
-              case_sensitive: filter.fetch("case_sensitive")
-            }
+        if filter.key?("and")
+          return { and_group: { expressions: filter.fetch("and").map do |child|
+            filter_request(child)
+          end } }
+        end
+        if filter.key?("or")
+          return { or_group: { expressions: filter.fetch("or").map do |child|
+            filter_request(child)
+          end } }
+        end
+        return { not_expression: filter_request(filter.fetch("not")) } if filter.key?("not")
+
+        leaf_filter_request(filter)
+      end
+
+      def leaf_filter_request(filter)
+        request = { field_name: filter.fetch("field") }
+        if filter.key?("match_type")
+          request[:string_filter] = {
+            match_type: MATCH_TYPES.fetch(filter.fetch("match_type")),
+            value: filter.fetch("value"),
+            case_sensitive: filter.fetch("case_sensitive")
           }
+        end
+        if filter.key?("in_list")
+          request[:in_list_filter] = {
+            values: filter.fetch("in_list"),
+            case_sensitive: filter.fetch("case_sensitive")
+          }
+        end
+        request[:numeric_filter] = numeric_filter_request(filter) if filter.key?("operation")
+        request[:between_filter] = between_filter_request(filter) if filter.key?("between")
+        request[:empty_filter] = {} if filter.key?("null")
+        { filter: request }
+      end
+
+      def numeric_filter_request(filter)
+        number = filter.fetch("value")
+        {
+          operation: NUMERIC_OPERATIONS.fetch(filter.fetch("operation")),
+          value: numeric_value(number)
         }
       end
 
-      def metric_filter_request(filter)
-        return nil unless filter
-
-        number = filter.fetch("value")
-        numeric_value = if number.is_a?(Integer)
-                          { int64_value: number }
-                        else
-                          { double_value: number }
-                        end
+      def between_filter_request(filter)
+        lower, upper = filter.fetch("between")
         {
-          filter: {
-            field_name: filter.fetch("field"),
-            numeric_filter: {
-              operation: NUMERIC_OPERATIONS.fetch(filter.fetch("operation")),
-              value: numeric_value
-            }
-          }
+          from_value: numeric_value(lower),
+          to_value: numeric_value(upper)
         }
+      end
+
+      def numeric_value(number)
+        number.is_a?(Integer) ? { int64_value: number } : { double_value: number }
       end
 
       def order_request(order)
@@ -184,12 +253,13 @@ module AnalyticsOps
       end
 
       def invoke(method_name, request)
+        target = request[:property] || request[:name]
         SafeLogging.write(
           @logger,
           :info,
           "google_data_request",
           "method" => method_name.to_s,
-          "property" => request.fetch(:property)
+          "property" => target
         )
         generated_client = translate_errors { client }
         unless generated_client.respond_to?(method_name)
@@ -214,45 +284,68 @@ module AnalyticsOps
         raise InvalidRequestError, "batch report definitions must have unique names"
       end
 
-      def normalize_result(definition, response)
-        dimension_headers = array_field(response, :dimension_headers).map do |header|
-          remote_string(field(header, :name), "dimension header")
+      def normalize_field(value, kind)
+        api_name = remote_string(field(value, :api_name), "#{kind} API name")
+        ui_name = optional_string(field(value, :ui_name), "#{kind} UI name")
+        description = optional_string(field(value, :description), "#{kind} description")
+        category = optional_string(field(value, :category), "#{kind} category")
+        deprecated = array_field(value, :deprecated_api_names).map do |name|
+          remote_string(name, "deprecated #{kind} API name")
         end
-        metric_headers = array_field(response, :metric_headers).map do |header|
-          remote_string(field(header, :name), "metric header")
-        end
-        expected_dimensions = definition.dimensions.dup
-        expected_dimensions << "dateRange" if definition.date_ranges.length > 1
-        unless dimension_headers == expected_dimensions && metric_headers == definition.metrics
-          raise RemoteError, "Google Data API returned headers that do not match the requested report"
-        end
-
-        rows = array_field(response, :rows).map do |row|
-          dimensions = values(row, :dimension_values)
-          metrics = values(row, :metric_values)
-          unless dimensions.length == dimension_headers.length && metrics.length == metric_headers.length
-            raise RemoteError, "Google Data API returned a row that does not match its headers"
-          end
-
-          dimension_headers.zip(dimensions).to_h.merge(metric_headers.zip(metrics).to_h)
-        end
-
-        Reports::Result.new(
-          name: definition.name,
-          kind: definition.kind,
-          dimension_headers:,
-          metric_headers:,
-          rows:,
-          row_count: response_row_count(response, rows.length),
-          metadata: metadata(response)
+        blocked = array_field(value, :blocked_reasons).map { |reason| enum_name(reason) }
+        Reports::Field.new(
+          api_name:,
+          ui_name:,
+          description:,
+          category:,
+          kind:,
+          custom_definition: metadata_boolean(field(value, :custom_definition)),
+          deprecated_api_names: deprecated,
+          data_type: optional_enum_name(field(value, :type)),
+          expression: optional_string(field(value, :expression), "#{kind} expression"),
+          blocked_reasons: blocked
         )
+      end
+
+      def compatibility_entries(response, field_name)
+        array_field(response, field_name).map do |entry|
+          metadata = field(entry, field_name == :dimension_compatibilities ? :dimension_metadata : :metric_metadata)
+          {
+            "api_name" => remote_string(field(metadata, :api_name), "compatibility API name"),
+            "compatibility" => enum_name(field(entry, :compatibility))
+          }
+        end
+      end
+
+      def compatibility_names(entries)
+        names = entries.map { |entry| entry.fetch("api_name") }
+        unless names.uniq.length == names.length
+          raise RemoteError,
+                "Google Data API returned duplicate compatibility fields"
+        end
+
+        names.sort
+      end
+
+      def optional_enum_name(value)
+        return nil if value.nil?
+
+        enum_name(value)
+      end
+
+      def enum_name(value)
+        name = value.respond_to?(:name) ? value.name : value
+        string = name.to_s
+        raise RemoteError, "Google Data API returned an invalid enum" unless string.match?(/\A[A-Z][A-Z0-9_]*\z/)
+
+        string.downcase
       end
 
       def values(row, name)
         array_field(row, name).map { |value| remote_string(field(value, :value), "row value") }
       end
 
-      def metadata(response)
+      def normalize_metadata(response)
         response_metadata = field(response, :metadata)
         result = {}
         if response_metadata

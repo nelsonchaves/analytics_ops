@@ -12,6 +12,9 @@ second HTTP stack and does not expose generated Google objects publicly.
 | `googleauth` | `~> 1.12` | 1.17.1 |
 | `mcp` | `~> 0.25.0` | 0.25.0 |
 
+Optional BigQuery support uses `google-cloud-bigquery ~> 1.64`. It is not a
+runtime dependency and is never loaded by normal Analytics commands.
+
 The reviewed lockfile resolves these generated transports:
 
 | Versioned transport | Reviewed release |
@@ -45,11 +48,23 @@ protobuf classes for:
 - custom-metric restricted cost/revenue enum translation
 - update web data-stream default URI
 - `run_report`, `batch_run_reports`, and `run_realtime_report`
+- recursive Data API filters, metadata, and `check_compatibility`
+- Enhanced Measurement and data-redaction settings
+- reporting identity and attribution settings
+- channel groups, calculated metrics, event create/edit rules, and BigQuery
+  links
+- bounded account/property change history
+- aggregate Data Access reports
 
 The tests also prove enum mappings and normalization into immutable gem-owned
 values without making network requests. Service-account tests exercise the
 official `Google::Auth::ServiceAccountCredentials` loader with generated fake
-keys and verify the exact read/edit scopes.
+keys and verify the exact Analytics read/edit and optional BigQuery read-only
+scopes.
+
+Optional BigQuery contract tests prove fixed parameterized SQL, dry-run
+estimation, `maximum_bytes_billed`, location selection, bounded result
+normalization, and aggregate funnel output without contacting Google.
 
 MCP contract tests use the official Ruby SDK to prove the exact tool allowlist,
 strict input validation, structured output, redacted errors, lazy credential

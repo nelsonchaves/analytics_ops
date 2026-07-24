@@ -38,6 +38,12 @@ analytics-ops report calculator_completions --csv
 analytics-ops realtime
 ```
 
+List every built-in and saved recipe:
+
+```bash
+analytics-ops reports
+```
+
 Change dates without writing Ruby:
 
 ```bash
@@ -51,9 +57,118 @@ inclusive and must be used together. `--compare` adds the equally long period
 immediately before the requested range. Comparison rows contain Google's
 automatic `dateRange` dimension with `current` or `previous`.
 
-CSV is accepted only for `report` and `realtime`. The CSV renderer protects
-headers and cells whose first meaningful character is `=`, `+`, `-`, or `@`,
-including formula text hidden behind whitespace or control characters.
+CSV is accepted for individual reports, realtime, portfolio reports, and
+optional BigQuery/funnel results. The CSV renderer protects headers and cells
+whose first meaningful character is `=`, `+`, `-`, or `@`, including formula
+text hidden behind whitespace or control characters.
+
+## Find fields and build a custom report
+
+Google's available fields can differ by property. Search the live metadata
+catalog instead of guessing:
+
+```bash
+analytics-ops fields purchase
+analytics-ops fields event --kind dimension
+analytics-ops fields revenue --kind metric
+```
+
+Then run a small one-off report:
+
+```bash
+analytics-ops report custom \
+  --dimension eventName \
+  --metric eventCount \
+  --where eventName=purchase \
+  --last 7 \
+  --limit 100
+```
+
+Repeat `--dimension`, `--metric`, or `--where` when needed. CLI filters are
+exact dimension matches and use the easy `FIELD=VALUE` form. Analytics Ops
+checks live metadata and Google's compatibility endpoint before running a
+custom or saved standard report. Saved realtime definitions are checked
+against live field metadata; Google then performs the realtime-specific field
+pairing validation because its compatibility endpoint covers standard
+reports.
+
+Check a saved recipe without running it:
+
+```bash
+analytics-ops compatibility purchases_by_country
+```
+
+Metadata is cached only for the current process. Analytics Ops does not create
+a local field database.
+
+## Save reusable recipes
+
+Store a recipe under the property profile:
+
+```yaml
+profiles:
+  production:
+    property_id: "123456789"
+
+    reports:
+      purchases_by_country:
+        dimensions:
+          - country
+          - eventName
+        metrics:
+          - eventCount
+          - totalUsers
+        dimension_filter:
+          and:
+            - field: eventName
+              match_type: exact
+              value: purchase
+            - field: country
+              in_list: [US, CA]
+        metric_filter:
+          field: eventCount
+          operation: greater_than
+          value: 0
+        order_bys:
+          - metric: eventCount
+            desc: true
+        limit: 500
+```
+
+Run it like a built-in:
+
+```bash
+analytics-ops report purchases_by_country
+```
+
+Filters can use bounded `and`, `or`, and `not` groups. Dimension leaves support
+string matching, `in_list`, and null checks. Metric leaves support numeric
+comparisons, inclusive `between`, and null checks. Definitions are limited in
+depth, child count, field count, and row count.
+
+## Export more rows safely
+
+One normal report request is intentionally bounded. For a larger CSV, make the
+limit explicit:
+
+```bash
+analytics-ops report traffic \
+  --all \
+  --page-size 100000 \
+  --max-rows 500000 \
+  --output tmp/traffic.csv
+```
+
+The export:
+
+- pages through the Data API up to the hard maximum
+- writes as it receives each page instead of keeping all rows in memory
+- keeps headers consistent across pages
+- protects spreadsheet formula cells
+- replaces the destination atomically with mode `0600`
+
+The absolute product maximum is 1,000,000 exported rows. Use BigQuery for
+larger event-level analysis.
 
 ## Overview
 
@@ -89,6 +204,24 @@ Portfolio runs one small dimensionless totals report for each configured
 profile and shows active users, sessions, and key events together. Each
 profile uses its own saved named connection. This is read-only, but each
 property still consumes normal Google Data API quota.
+
+Run any built-in or profile-saved report across all properties:
+
+```bash
+analytics-ops portfolio report traffic
+analytics-ops portfolio report traffic --csv --concurrency 4
+```
+
+One property failing does not discard successful results from the others.
+Concurrency is bounded from 1 through 8 and output order stays stable.
+Profile `labels` are included in JSON, human output, and CSV. Human output
+shows each successful property's table. JSON preserves both successful
+results and isolated errors. CSV is produced only when every property
+succeeds, so an automation cannot mistake a partial portfolio for a complete
+one.
+
+For deterministic multi-property checks, see
+[Analytics health](health.md).
 
 ## Ruby
 

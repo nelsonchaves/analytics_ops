@@ -15,18 +15,22 @@ analytics-ops setup --service-account /absolute/path/to/service-account.json
 analytics-ops overview
 analytics-ops overview --last 7 --compare
 analytics-ops portfolio
+analytics-ops portfolio report traffic
+analytics-ops health
 analytics-ops properties
 analytics-ops doctor
 analytics-ops audit --json
 analytics-ops plan --output tmp/ga4-plan.json
 analytics-ops apply tmp/ga4-plan.json
 analytics-ops report landing-pages --csv
+analytics-ops fields event
 analytics-ops realtime --json
 analytics-ops profiles
 analytics-ops mcp --config /absolute/path/to/config/analytics_ops.yml
 ```
 
-Only `apply` can write to Google.
+Only `apply` changes GA4 configuration. Optional `raw` and `funnel` commands
+create read-only BigQuery query jobs and can incur a bounded query cost.
 
 ## Setup
 
@@ -102,12 +106,24 @@ file. Later commands use it automatically. Add `--profile NAME` or
 | `discover` | Lists accessible account IDs, property IDs, and stream IDs without configuration |
 | `overview` | Returns five bounded reports for the previous 28 complete days in one batch request |
 | `portfolio` | Returns users, sessions, and key events across every configured property |
+| `portfolio report NAME` | Runs one built-in or saved report across all profiles with isolated failures |
+| `portfolio health` | Runs deterministic health checks across all profiles with isolated failures |
+| `health` | Checks traffic, expected events, attribution quality, quota, and configuration drift |
 | `snapshot` | Prints normalized managed remote state and its fingerprint |
 | `audit` | Compares desired state with a fresh snapshot; exits 2 for drift |
 | `plan` | Generates the same comparison; `--output FILE` saves its exact JSON |
 | `verify` | Replans and exits 0 only when managed state converges |
-| `report NAME` | Runs one built-in standard Data API report |
+| `report NAME` | Runs one built-in or saved standard Data API report |
+| `report custom` | Builds a property-validated one-off report from CLI field options |
+| `reports` | Lists built-in and saved report recipes |
+| `fields [SEARCH]` | Searches property-aware Data API dimensions and metrics |
+| `compatibility NAME` | Checks whether one report's fields work together |
 | `realtime [NAME]` | Runs `realtime_events` by default |
+| `governance` | Audits broader read-only GA4 Admin settings; experimental |
+| `changes` | Reads bounded, de-identified change history; experimental and requires edit scope |
+| `access` | Reads aggregate Data API quota usage without user-email/IP fields; experimental |
+| `raw NAME` | Runs one fixed, dry-run-checked BigQuery recipe; experimental and optional |
+| `funnel NAME` | Runs one configured aggregate ordered funnel in BigQuery; experimental and optional |
 | `profiles` | Lists local profiles, property IDs, and connection names without contacting Google |
 | `connections` | Lists connection names and key availability without printing paths |
 | `use NAME` | Selects one local profile/connection without contacting Google |
@@ -116,6 +132,10 @@ file. Later commands use it automatically. Add `--profile NAME` or
 
 `doctor` uses the read-only Analytics scope and proves effective access with
 small real calls to both APIs.
+
+Google requires `analytics.edit` to read change history. The `changes`
+implementation uses that scope but exposes no mutation method and removes
+actor email and full before/after resources from its result.
 
 ## Apply
 
@@ -161,9 +181,31 @@ analytics-ops portfolio --last 30 --compare
 ```
 
 `--compare` adds an equally long preceding period. Google returns a
-`dateRange` column labeled `current` or `previous`. Date options work only
-with `report`, `overview`, and `portfolio`; realtime reports have no date
-range. `--last` accepts 1 through 1,825 complete days.
+`dateRange` column labeled `current` or `previous`. Date options work with
+`report`, `overview`, `portfolio`, `health`, `raw`, and `funnel`. Health
+always adds the preceding comparison period. Raw and funnel
+reports accept only one period. Realtime reports have no date range. `--last`
+accepts 1 through 1,825 complete days.
+
+## Custom reports and exports
+
+```bash
+analytics-ops report custom \
+  --dimension eventName \
+  --metric eventCount \
+  --where eventName=purchase \
+  --limit 100
+
+analytics-ops report traffic \
+  --all \
+  --page-size 100000 \
+  --max-rows 500000 \
+  --output tmp/traffic.csv
+```
+
+`--where` is a repeatable exact dimension filter. Saved YAML recipes support
+the complete bounded filter model. `--all` is a streaming CSV export, requires
+an output path, and never exceeds `--max-rows`.
 
 ## Options
 
@@ -172,14 +214,23 @@ range. `--last` accepts 1 through 1,825 complete days.
 | `-c, --config PATH` | Configuration file |
 | `-p, --profile NAME` | Profile inside the file |
 | `--connection NAME` | Named saved Google connection |
-| `-f, --format FORMAT` | `human`, `json`, or report-only `csv` |
+| `-f, --format FORMAT` | `human`, `json`, or result-only `csv` |
 | `--json` | Shortcut for `--format json` |
 | `--csv` | Shortcut for `--format csv` |
-| `--last DAYS` | Previous complete days for report, overview, or portfolio |
+| `--last DAYS` | Previous complete days for date-aware read commands |
 | `--from DATE` | Inclusive `YYYY-MM-DD` start; requires `--to` |
 | `--to DATE` | Inclusive `YYYY-MM-DD` end; requires `--from` |
 | `--compare` | Include the equally long preceding period |
-| `-o, --output PATH` | Save generated JSON; valid only with `plan` |
+| `-o, --output PATH` | Save a plan, or the CSV created by `report --all` |
+| `--dimension NAME` | Repeatable dimension for `report custom` |
+| `--metric NAME` | Repeatable metric for `report custom`; at least one required |
+| `--where FIELD=VALUE` | Repeatable exact dimension filter for `report custom` |
+| `--limit ROWS` | Row limit for `report custom` or `raw` |
+| `--all` | Page and stream a report to an explicit CSV output path |
+| `--max-rows ROWS` | Hard export limit; maximum 1,000,000 |
+| `--page-size ROWS` | Export rows per Data API request; maximum 250,000 |
+| `--kind dimension\|metric` | Restrict `fields` results |
+| `--concurrency COUNT` | Portfolio report/health workers; 1 through 8 |
 | `--property ID` | Select an accessible property without prompting; setup only |
 | `--service-account PATH` | Connect a Google service-account JSON key; setup only |
 | `--transport grpc|rest` | Official Google-client transport |
@@ -189,9 +240,10 @@ range. `--last` accepts 1 through 1,825 complete days.
 | `--non-interactive` | Never prompt; apply requires `--yes`, setup requires `--property` |
 
 Unknown arguments, conflicting format flags, and non-finite timeouts fail
-instead of being ignored. CSV is rejected for anything except report results.
-CSV cells whose first meaningful character is a spreadsheet formula marker
-are prefixed safely, including cells hidden behind whitespace or controls.
+instead of being ignored. CSV is rejected for anything except report,
+portfolio-report, BigQuery, or funnel results. CSV cells whose first meaningful
+character is a spreadsheet formula marker are prefixed safely, including cells
+hidden behind whitespace or controls.
 
 ## Output
 
@@ -201,8 +253,9 @@ are prefixed safely, including cells hidden behind whitespace or controls.
 - Interactive apply prints complete redacted before/after values without the
   ordinary message-length cap.
 - JSON output uses stable gem-owned fields and structured errors.
-- CSV contains one report's headers and rows only; it is rejected for batched
-  overviews, plans, snapshots, and errors.
+- CSV contains only result headers and rows. Portfolio CSV adds profile,
+  property, and label columns, and refuses partial portfolio results. CSV is
+  rejected for batched overviews, plans, snapshots, and errors.
 
 No command prints credentials or generated Google protobuf objects. Report
 rows are emitted only because the user requested a report; they are never

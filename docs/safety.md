@@ -5,12 +5,18 @@ Analytics Ops is read-only unless you explicitly apply a saved plan.
 ## What cannot mutate
 
 `properties`, `doctor`, `discover`, `snapshot`, `audit`, `plan`, `verify`,
-`overview`, `portfolio`, `report`, `realtime`, and every `mcp` tool only read
-Google Analytics APIs. Setup
+`overview`, `portfolio`, `health`, `report`, `realtime`, `fields`,
+`compatibility`, `governance`, `changes`, `access`, and every `mcp` tool only
+read Google Analytics APIs. Setup
 validates a service-account key, verifies access, remembers only its path, and
 creates local configuration; it never changes Analytics. Loading the gem,
 constructing a connection, parsing YAML, and booting Rails make no network
 request.
+
+Optional `raw` and `funnel` commands submit read-only BigQuery `SELECT` query
+jobs. They cannot change the GA4 export tables, but query jobs can incur cost.
+Every query is fixed, parameterized, dry-run first, and limited by a mandatory
+`maximum_bytes_billed` value.
 
 ## What apply requires
 
@@ -96,8 +102,11 @@ The public schema is [plan-schema-v1.json](plan-schema-v1.json).
 - Setup and doctor warn when a key is broadly readable or stored inside a Git
   repository.
 - Ambient Application Default Credentials and API keys are never used.
-- Read-only commands request only `analytics.readonly`; guarded apply also
-  requests `analytics.edit`.
+- Normal read-only commands request only `analytics.readonly`. Google requires
+  `analytics.edit` to read change history, so `changes` uses that scope without
+  exposing any mutation operation. Guarded apply also requests edit scope.
+- Optional BigQuery reports request only `bigquery.readonly` and still require
+  narrow Cloud IAM permissions to create a query job and read the dataset.
 - Report rows are never logged automatically.
 - The gem has no telemetry and stores no report results.
 - The gem does not inject browser analytics or manage consent.
@@ -117,6 +126,9 @@ The MCP server is secure by capability, not merely by instructions:
 - no plan, apply, create, update, delete, archive, or credential tool exists
 - starting the MCP process does not load credentials or contact Google
 - tool inputs use strict schemas and bounded report/date choices
+- custom reports are checked against property metadata and compatibility
+- optional BigQuery tools accept fixed names, not arbitrary SQL, and keep the
+  configured byte cap
 - expected errors are typed and redacted; unexpected errors are generic
 
 An AI provider receives the analytics rows or configuration returned by tools

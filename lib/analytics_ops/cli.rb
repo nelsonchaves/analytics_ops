@@ -24,15 +24,19 @@ module AnalyticsOps
 
     COMMANDS = %w[
       setup connections profiles use properties doctor discover snapshot audit plan apply verify overview report
-      realtime portfolio schema mcp
+      realtime portfolio fields reports compatibility health governance changes access raw funnel schema mcp
     ].freeze
     FORMATS = %w[human json csv].freeze
     LOG_LEVELS = %w[debug info warn error].freeze
     NO_ARGUMENT_COMMANDS = %w[
-      setup connections profiles properties doctor discover snapshot audit plan verify overview portfolio schema mcp
+      setup connections profiles properties doctor discover snapshot audit plan verify overview health governance
+      changes access schema mcp
+      reports
     ].freeze
     CONNECTION_COMMANDS = %w[setup properties discover].freeze
     LOCAL_COMMANDS = %w[connections profiles use mcp].freeze
+    CORE_WORKSPACE_COMMANDS = %w[doctor snapshot audit plan apply verify].freeze
+    REPORTING_COMMANDS = %w[overview report realtime fields reports compatibility health].freeze
 
     def self.start(arguments, out: $stdout, err: $stderr, input: $stdin, workspace_loader: nil,
                    connection_loader: nil, service_account_loader: nil, service_account_store: nil,
@@ -149,6 +153,13 @@ module AnalyticsOps
     end
 
     def dispatch(command, workspace)
+      return dispatch_core(command, workspace) if CORE_WORKSPACE_COMMANDS.include?(command)
+      return dispatch_reporting(command, workspace) if REPORTING_COMMANDS.include?(command)
+
+      dispatch_experimental(command, workspace)
+    end
+
+    def dispatch_core(command, workspace)
       case command
       when "doctor"
         result = workspace.doctor
@@ -165,12 +176,41 @@ module AnalyticsOps
       when "verify"
         verification = workspace.verify
         render(verification, status: verification.converged ? SUCCESS : DRIFT)
+      end
+    end
+
+    def dispatch_reporting(command, workspace)
+      case command
       when "overview"
         render_workspace_overview(workspace)
       when "report"
         render_workspace_report(workspace)
       when "realtime"
         render(workspace.realtime(optional_realtime_name!))
+      when "fields"
+        render_workspace_fields(workspace)
+      when "reports"
+        render(workspace.report_recipes)
+      when "compatibility"
+        render_workspace_compatibility(workspace)
+      when "health"
+        render_workspace_health(workspace)
+      end
+    end
+
+    def dispatch_experimental(command, workspace)
+      case command
+      when "governance"
+        result = workspace.governance
+        render(result, status: result.compliant? ? SUCCESS : DRIFT)
+      when "changes"
+        render(workspace.change_history)
+      when "access"
+        render(workspace.access_report)
+      when "raw"
+        render_workspace_raw_report(workspace)
+      when "funnel"
+        render_workspace_funnel(workspace)
       end
     end
 
@@ -360,7 +400,7 @@ module AnalyticsOps
         Start here:
           setup        Connect Google, choose a property, and create configuration
           overview     Show a useful five-section summary for the selected property
-          portfolio    Compare totals across every configured property
+          portfolio    Compare totals, reports, or health across configured properties
           properties   List accessible accounts and properties without configuration
           profiles     List saved property profiles
           use NAME     Select a profile and its Google connection
@@ -373,7 +413,17 @@ module AnalyticsOps
           audit        Compare desired and remote state (exit 2 for drift)
           plan         Generate a deterministic plan; use --output to save it
           verify       Prove whether managed state converges
-          report NAME  Run a built-in standard report
+          report NAME  Run a built-in, saved, or one-off custom standard report
+          reports      List built-in and saved report recipes
+          fields       Search property-aware dimensions and metrics
+          compatibility NAME
+                       Check whether a report's fields work together
+          health       Check traffic, events, data quality, quota, and config drift
+          governance   Audit broader GA4 settings (experimental, read-only)
+          changes      Read recent GA4 change history (experimental; edit scope)
+          access       Read aggregate Data API quota access (experimental)
+          raw NAME     Run an optional, cost-capped BigQuery recipe (experimental)
+          funnel NAME  Run a configured, aggregate user journey (experimental)
           realtime     Run realtime_events (or pass another realtime recipe)
           schema       Print the version-1 configuration schema
           mcp          Start the strictly read-only AI connection
@@ -389,14 +439,23 @@ module AnalyticsOps
           -c, --config PATH          Default: config/analytics_ops.yml
           -p, --profile NAME        Override the selected profile
               --connection NAME     Override the profile's saved Google connection
-          -f, --format FORMAT       human, json, or report-only csv
+          -f, --format FORMAT       human, json, or result-only csv
               --json                Shortcut for --format json
               --csv                 Shortcut for --format csv
               --last DAYS           Use the previous number of complete days
               --from DATE           Report start date (use with --to)
               --to DATE             Report end date (use with --from)
               --compare             Include the equally long preceding period
-          -o, --output PATH         Save a generated plan (plan only)
+          -o, --output PATH         Save a plan, or a bounded --all CSV report
+              --dimension NAME      Repeatable field for report custom
+              --metric NAME         Repeatable field for report custom
+              --where FIELD=VALUE   Repeatable exact filter for report custom
+              --limit ROWS          Row limit for report custom or raw
+              --all                 Stream bounded report pages to --output
+              --max-rows ROWS       Hard limit for --all (max 1000000)
+              --page-size ROWS      Rows per --all request (max 250000)
+              --kind KIND           dimension or metric for fields
+              --concurrency COUNT   Portfolio workers (1-8)
               --property ID         Select a property without prompting (setup only)
               --service-account PATH Google service-account JSON key (setup only)
               --transport NAME      grpc or rest

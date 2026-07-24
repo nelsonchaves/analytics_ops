@@ -10,9 +10,11 @@ module AnalyticsOps
     MAX_KEY_BYTES = 64 * 1024
     READ_SCOPE = "https://www.googleapis.com/auth/analytics.readonly"
     EDIT_SCOPE = "https://www.googleapis.com/auth/analytics.edit"
+    BIGQUERY_SCOPE = "https://www.googleapis.com/auth/bigquery.readonly"
     ACCESS_SCOPES = {
       read: [READ_SCOPE].freeze,
-      edit: [READ_SCOPE, EDIT_SCOPE].freeze
+      edit: [READ_SCOPE, EDIT_SCOPE].freeze,
+      bigquery: [BIGQUERY_SCOPE].freeze
     }.freeze
     REQUIRED_FIELDS = %w[type client_email private_key token_uri].freeze
     CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/
@@ -38,7 +40,7 @@ module AnalyticsOps
     private
 
     def scopes_for(access)
-      ACCESS_SCOPES.fetch(access) { raise ArgumentError, "access must be :read or :edit" }
+      ACCESS_SCOPES.fetch(access) { raise ArgumentError, "access must be :read, :edit, or :bigquery" }
     end
 
     def build_credentials(scopes)

@@ -105,7 +105,12 @@ RSpec.describe "optional Rails integration" do
       "analytics:verify",
       "analytics:overview",
       "analytics:portfolio",
-      "analytics:report"
+      "analytics:health",
+      "analytics:governance",
+      "analytics:access",
+      "analytics:report",
+      "analytics:raw",
+      "analytics:funnel"
     )
   ensure
     Rake.application = original_application if original_application

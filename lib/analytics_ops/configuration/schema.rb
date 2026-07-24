@@ -47,7 +47,13 @@ module AnalyticsOps
             "manual_requirements" => {
               "type" => "array", "uniqueItems" => true,
               "items" => { "type" => "string", "pattern" => "^[A-Za-z][A-Za-z0-9_]{0,63}$" }
-            }
+            },
+            "labels" => { "$ref" => "#/$defs/labels" },
+            "reports" => { "$ref" => "#/$defs/reports" },
+            "health" => { "$ref" => "#/$defs/health" },
+            "governance" => { "$ref" => "#/$defs/governance" },
+            "bigquery" => { "$ref" => "#/$defs/bigquery" },
+            "funnels" => { "$ref" => "#/$defs/funnels" }
           }
         },
         "stream" => {
@@ -143,6 +149,174 @@ module AnalyticsOps
               "else" => { "properties" => { "restricted_metric_types" => { "maxItems" => 0 } } }
             }
           ]
+        },
+        "labels" => {
+          "type" => "object",
+          "maxProperties" => 16,
+          "propertyNames" => { "pattern" => "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+          "additionalProperties" => {
+            "type" => "string", "minLength" => 1, "maxLength" => 64,
+            "pattern" => "^[^\\u0000-\\u001F\\u007F]+$"
+          }
+        },
+        "apiName" => {
+          "type" => "string",
+          "pattern" => "^[a-z][a-zA-Z0-9_]*(?::[a-zA-Z][a-zA-Z0-9_]*)?$"
+        },
+        "dateRange" => {
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => %w[start_date end_date],
+          "properties" => {
+            "start_date" => { "type" => "string" },
+            "end_date" => { "type" => "string" },
+            "name" => { "type" => "string", "pattern" => "^[a-z][a-z0-9_]{0,39}$" }
+          }
+        },
+        "filterExpression" => {
+          "oneOf" => [
+            {
+              "type" => "object", "additionalProperties" => false, "required" => ["and"],
+              "properties" => {
+                "and" => {
+                  "type" => "array", "minItems" => 2, "maxItems" => 20,
+                  "items" => { "$ref" => "#/$defs/filterExpression" }
+                }
+              }
+            },
+            {
+              "type" => "object", "additionalProperties" => false, "required" => ["or"],
+              "properties" => {
+                "or" => {
+                  "type" => "array", "minItems" => 2, "maxItems" => 20,
+                  "items" => { "$ref" => "#/$defs/filterExpression" }
+                }
+              }
+            },
+            {
+              "type" => "object", "additionalProperties" => false, "required" => ["not"],
+              "properties" => { "not" => { "$ref" => "#/$defs/filterExpression" } }
+            },
+            {
+              "type" => "object",
+              "required" => ["field"],
+              "properties" => {
+                "field" => { "$ref" => "#/$defs/apiName" },
+                "match_type" => {
+                  "enum" => Reports::Definition::MATCH_TYPES
+                },
+                "value" => { "type" => %w[string number] },
+                "case_sensitive" => { "type" => "boolean" },
+                "in_list" => {
+                  "type" => "array", "minItems" => 1, "maxItems" => 100,
+                  "uniqueItems" => true, "items" => { "type" => "string" }
+                },
+                "operation" => { "enum" => Reports::Definition::NUMERIC_OPERATIONS },
+                "between" => {
+                  "type" => "array", "minItems" => 2, "maxItems" => 2,
+                  "items" => { "type" => "number" }
+                },
+                "null" => { "const" => true }
+              },
+              "additionalProperties" => false
+            }
+          ]
+        },
+        "report" => {
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["metrics"],
+          "properties" => {
+            "kind" => { "enum" => Reports::Definition::KINDS },
+            "dimensions" => {
+              "type" => "array", "maxItems" => 9, "uniqueItems" => true,
+              "items" => { "$ref" => "#/$defs/apiName" }
+            },
+            "metrics" => {
+              "type" => "array", "minItems" => 1, "maxItems" => 10, "uniqueItems" => true,
+              "items" => { "$ref" => "#/$defs/apiName" }
+            },
+            "date_ranges" => {
+              "type" => "array", "maxItems" => 4, "items" => { "$ref" => "#/$defs/dateRange" }
+            },
+            "dimension_filter" => { "$ref" => "#/$defs/filterExpression" },
+            "metric_filter" => { "$ref" => "#/$defs/filterExpression" },
+            "order_bys" => { "type" => "array", "maxItems" => 10, "items" => { "type" => "object" } },
+            "limit" => { "type" => "integer", "minimum" => 1, "maximum" => 250_000 }
+          }
+        },
+        "reports" => {
+          "type" => "object", "maxProperties" => 50,
+          "propertyNames" => { "pattern" => "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+          "additionalProperties" => { "$ref" => "#/$defs/report" }
+        },
+        "health" => {
+          "type" => "object", "additionalProperties" => false,
+          "properties" => {
+            "expected_events" => {
+              "type" => "array", "uniqueItems" => true,
+              "items" => { "type" => "string", "pattern" => "^[A-Za-z][A-Za-z0-9_]{0,39}$" }
+            },
+            "minimum_sessions" => { "type" => "integer", "minimum" => 0, "maximum" => 1_000_000_000 },
+            "traffic_drop_percent" => { "type" => "number", "minimum" => 0, "maximum" => 100 },
+            "key_event_drop_percent" => { "type" => "number", "minimum" => 0, "maximum" => 100 },
+            "unassigned_percent" => { "type" => "number", "minimum" => 0, "maximum" => 100 },
+            "not_set_percent" => { "type" => "number", "minimum" => 0, "maximum" => 100 }
+          }
+        },
+        "governance" => {
+          "type" => "object", "additionalProperties" => false, "required" => ["experimental"],
+          "properties" => {
+            "experimental" => { "const" => true },
+            "enhanced_measurement_required" => { "type" => "boolean" },
+            "email_redaction_required" => { "type" => "boolean" },
+            "query_parameter_redaction_required" => { "type" => "boolean" },
+            "reporting_identity" => { "enum" => %w[blended observed device_based] },
+            "bigquery_link_required" => { "type" => "boolean" },
+            "expected_channel_groups" => { "$ref" => "#/$defs/stringList" },
+            "expected_calculated_metrics" => { "$ref" => "#/$defs/stringList" },
+            "expected_event_create_rules" => { "$ref" => "#/$defs/stringList" },
+            "expected_event_edit_rules" => { "$ref" => "#/$defs/stringList" }
+          }
+        },
+        "stringList" => {
+          "type" => "array", "uniqueItems" => true,
+          "items" => { "type" => "string", "minLength" => 1, "maxLength" => 128 }
+        },
+        "bigquery" => {
+          "type" => "object", "additionalProperties" => false,
+          "required" => %w[project_id dataset maximum_bytes_billed experimental],
+          "properties" => {
+            "project_id" => { "type" => "string", "pattern" => "^[a-z][a-z0-9-]{4,28}[a-z0-9]$" },
+            "dataset" => { "type" => "string", "pattern" => "^[A-Za-z_][A-Za-z0-9_]{0,1023}$" },
+            "location" => { "type" => "string", "pattern" => "^[A-Za-z][A-Za-z0-9-]{0,31}$" },
+            "maximum_bytes_billed" => {
+              "type" => "integer", "minimum" => 1, "maximum" => 10_000_000_000_000_000
+            },
+            "experimental" => { "const" => true }
+          }
+        },
+        "funnelStep" => {
+          "type" => "object", "additionalProperties" => false, "required" => %w[name event_name],
+          "properties" => {
+            "name" => { "type" => "string", "minLength" => 1, "maxLength" => 64 },
+            "event_name" => { "type" => "string", "pattern" => "^[A-Za-z][A-Za-z0-9_]{0,39}$" }
+          }
+        },
+        "funnel" => {
+          "type" => "object", "additionalProperties" => false, "required" => %w[steps experimental],
+          "properties" => {
+            "steps" => {
+              "type" => "array", "minItems" => 2, "maxItems" => 10,
+              "items" => { "$ref" => "#/$defs/funnelStep" }
+            },
+            "experimental" => { "const" => true }
+          }
+        },
+        "funnels" => {
+          "type" => "object", "maxProperties" => 20,
+          "propertyNames" => { "pattern" => "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+          "additionalProperties" => { "$ref" => "#/$defs/funnel" }
         }
       }
     )

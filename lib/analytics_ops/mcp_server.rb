@@ -2,6 +2,7 @@
 
 require "json"
 require "mcp"
+require_relative "../analytics_ops"
 
 module AnalyticsOps
   # Strictly read-only MCP bridge for ChatGPT, Codex, Claude, and other MCP clients.
@@ -195,61 +196,16 @@ module AnalyticsOps
       define_overview_tool
       define_standard_report_tool
       define_portfolio_tool
+      define_report_discovery_tools
+      define_custom_report_tool
+      define_health_tools
+      define_experimental_read_tools
       define_profile_tool(
         "analytics_realtime",
         "Read Realtime Analytics",
         "Use this to read current GA4 event counts from the safe realtime_events recipe.",
         OBJECT_OUTPUT
       ) { |profile| workspace(profile).realtime }
-    end
-
-    def define_overview_tool
-      owner = self
-      server.define_tool(
-        name: "analytics_overview",
-        title: "Show Analytics Overview",
-        description: "Use this for a five-part summary of users, sessions, trends, acquisition, " \
-                     "landing pages, and devices.",
-        input_schema: period_schema(profile: true),
-        output_schema: OBJECT_OUTPUT,
-        annotations: READ_ONLY_ANNOTATIONS
-      ) do |profile: nil, last_days: nil, start_date: nil, end_date: nil, compare: false, server_context: nil|
-        owner.__send__(:respond, server_context) do
-          ranges = owner.__send__(
-            :date_ranges,
-            last_days:,
-            start_date:,
-            end_date:,
-            compare:
-          )
-          target = owner.__send__(:workspace, profile)
-          ranges ? target.overview(date_ranges: ranges) : target.overview
-        end
-      end
-    end
-
-    def define_portfolio_tool
-      owner = self
-      server.define_tool(
-        name: "analytics_portfolio",
-        title: "Compare All Analytics Properties",
-        description: "Use this for users, sessions, and key events across every configured property.",
-        input_schema: period_schema(profile: false),
-        output_schema: OBJECT_OUTPUT,
-        annotations: READ_ONLY_ANNOTATIONS
-      ) do |last_days: nil, start_date: nil, end_date: nil, compare: false, server_context: nil|
-        owner.__send__(:respond, server_context) do
-          ranges = owner.__send__(
-            :date_ranges,
-            last_days:,
-            start_date:,
-            end_date:,
-            compare:
-          )
-          target = owner.__send__(:portfolio)
-          ranges ? target.overview(date_ranges: ranges) : target.overview
-        end
-      end
     end
 
     def define_profile_tool(name, title, description, output_schema, &operation)
@@ -274,6 +230,16 @@ module AnalyticsOps
         type: "object",
         additionalProperties: false,
         properties: properties.merge(PERIOD_PROPERTIES)
+      }
+    end
+
+    def health_period_schema(profile:)
+      properties = profile ? PROFILE_INPUT.fetch(:properties) : {}
+      health_period = PERIOD_PROPERTIES.except(:compare)
+      {
+        type: "object",
+        additionalProperties: false,
+        properties: properties.merge(health_period)
       }
     end
 
@@ -428,4 +394,9 @@ module AnalyticsOps
   end
 end
 
+require_relative "mcp_server/experimental_tools"
+require_relative "mcp_server/discovery_tools"
+require_relative "mcp_server/custom_report_tool"
+require_relative "mcp_server/health_tools"
+require_relative "mcp_server/overview_tools"
 require_relative "mcp_server/standard_report_tool"

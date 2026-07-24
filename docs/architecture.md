@@ -1,7 +1,7 @@
 # Architecture
 
 Analytics Ops is a plain-Ruby library and CLI with optional Rails hooks. It has
-no database and keeps Google's generated classes behind two narrow adapters.
+no database and keeps Google's generated classes behind narrow adapters.
 
 ```text
 strict YAML
@@ -14,7 +14,22 @@ strict YAML
 
 immutable report definition
   → Data API adapter
+  → metadata + compatibility validation for custom definitions
   → immutable normalized result
+  → optional bounded streaming CSV
+
+health policy
+  → batched current/previous reports + configuration plan
+  → deterministic findings
+
+experimental governance policy
+  → read-only Alpha Admin resources
+  → normalized snapshot + findings
+
+optional BigQuery recipe or funnel
+  → fixed parameterized SELECT
+  → dry run + mandatory byte cap
+  → bounded aggregate result
 
 configuration-free connection
   → explicit service-account identity
@@ -28,7 +43,7 @@ named local connections + profiles
 
 local MCP stdio
   → read-only tool allowlist
-  → Workspace and Portfolio
+  → Workspace and generalized Portfolio
 ```
 
 ## Core objects
@@ -46,11 +61,18 @@ local MCP stdio
 | `Clients::Admin` | Official Admin request translation and response normalization |
 | `Reports::Definition` | Strict immutable Data API query |
 | `Clients::Data` | Standard/realtime request translation and result normalization |
+| `Reports::Metadata` | Property-aware fields and compatibility results |
+| `Reports::CSVExport` | Atomic mode-0600 streaming pagination output |
+| `Health` | Deterministic traffic, event, quota, and drift findings |
+| `Governance` | Experimental normalized Alpha settings and policy findings |
+| `BigQuery::Definition` | Fixed optional raw-data recipe and hard result bounds |
+| `Clients::BigQuery` | Optional official client, dry run, byte cap, and normalized result |
+| `Funnels::Definition` | Strict aggregate ordered-event steps |
 | `ServiceAccount` | Strict JSON-key validation, scopes, and user-level path storage |
 | `Connection` | Configuration-free discovery and selected-property access verification |
 | `Setup` | Property selection, verification, and safe configuration creation |
 | `Workspace` | Public orchestration API with independently injectable clients |
-| `Portfolio` | Read-only totals across configured profiles and connections |
+| `Portfolio` | Read-only totals, reports, and health across configured profiles and connections |
 | `Reports::Period` | Bounded simple dates and equal preceding-period comparisons |
 | `MCPServer` | Local strictly read-only AI tools over Workspace and Portfolio |
 | `CLI` | Option validation, formats, stable statuses, and explicit confirmation |
@@ -59,11 +81,14 @@ local MCP stdio
 ## Dependency direction
 
 Domain and planning code know nothing about protobufs, gRPC, Rails, Active
-Support, authentication flows, or HTTP transports. Admin and Data adapters translate
-official generated values immediately into immutable Analytics Ops values.
-The adapters can be injected independently, so tests use deterministic fakes.
+Support, authentication flows, or HTTP transports. Admin, Data, and optional
+BigQuery adapters translate official generated values immediately into
+immutable Analytics Ops values. The adapters can be injected independently,
+so tests use deterministic fakes.
 
-The core requires Google's wrapper gems lazily. Requiring `analytics_ops`,
+The core requires Google's Analytics wrapper gems lazily. The optional
+`google-cloud-bigquery` client is not a runtime dependency and is loaded only
+when a configured raw report or funnel runs. Requiring `analytics_ops`,
 constructing a `Connection`, loading configuration, and booting Rails define
 or validate local objects only; they do not instantiate a generated client,
 read a service-account key, or contact Google.
@@ -119,10 +144,12 @@ call. Browser analytics and consent remain application concerns.
 ## AI boundary
 
 `analytics-ops mcp` is a local stdio server. Its tool registry contains only
-property discovery, health checks, snapshots, audits, overviews, portfolios,
-built-in reports, and realtime reads. Every tool is marked read-only and
-non-destructive. Plan creation, plan-file writing, apply, create, update, and
-delete are absent rather than hidden behind model instructions.
+property discovery, field/recipe discovery, health checks, snapshots, audits,
+overviews, generalized portfolios, bounded reports, governance, optional
+fixed BigQuery/funnel reads, and realtime reads. Every tool is marked
+read-only and non-destructive. Plan creation, plan-file writing, apply,
+create, update, delete, arbitrary SQL, and change history are absent rather
+than hidden behind model instructions.
 
 Tool outputs can contain analytics configuration and report rows. The chosen
 AI product receives those requested outputs, but never the service-account
@@ -130,7 +157,12 @@ key, token, authorization header, or saved key path.
 
 ## Experimental boundary
 
-Google identifies certain Admin capabilities as Alpha. Version 0.3.0 accepts
-explicit Enhanced Measurement and Google Signals declarations only so they can
-appear as experimental findings. It does not apply them. Stable/beta
-operations do not depend on an experimental public Analytics Ops contract.
+Google identifies several governance capabilities as Alpha. Version 0.3.0
+reads them only after an explicit experimental policy is configured, or when
+the operator directly runs an experimental command. They never enter an
+ordinary plan or apply.
+
+Optional BigQuery support is a separate experimental boundary. The public API
+accepts only fixed recipes and configured funnel steps, never SQL. Every query
+is dry-run first, is rejected above a configured byte maximum, and returns a
+bounded result without user identifiers.

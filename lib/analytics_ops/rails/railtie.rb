@@ -32,7 +32,15 @@ module AnalyticsOps
       plan: "Write a deterministic Analytics Ops plan",
       verify: "Verify that managed Google Analytics state converges",
       overview: "Show the selected property's Analytics overview",
-      portfolio: "Show totals across every configured Analytics property"
+      portfolio: "Show totals across every configured Analytics property",
+      health: "Check traffic, data quality, quota, and configuration drift",
+      governance: "Audit broader GA4 governance settings without changing them",
+      access: "Read the aggregate GA4 access report"
+    }.freeze
+    NAMED_TASKS = {
+      report: "Run a built-in report",
+      raw: "Run an optional BigQuery recipe",
+      funnel: "Run a configured funnel"
     }.freeze
 
     generators do
@@ -48,12 +56,14 @@ module AnalyticsOps
           end
         end
 
-        desc "Run a built-in report: rake analytics:report[NAME]"
-        task :report, [:name] => :environment do |_task, arguments|
-          name = arguments[:name]
-          raise Error, "analytics:report requires NAME" if name.to_s.empty?
+        NAMED_TASKS.each do |command, description|
+          desc "#{description}: rake analytics:#{command}[NAME]"
+          task command, [:name] => :environment do |_task, arguments|
+            name = arguments[:name]
+            raise Error, "analytics:#{command} requires NAME" if name.to_s.empty?
 
-          RailsTasks.run("report", report_name: name)
+            RailsTasks.run(command.to_s, report_name: name)
+          end
         end
       end
     end

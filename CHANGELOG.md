@@ -20,12 +20,34 @@ configuration, and plan contracts.
 - A read-only `portfolio` summary across every configured property and its
   associated Google connection.
 - A local stdio `mcp` server for ChatGPT desktop, Codex, and Claude Code. Its
-  strict tool allowlist supports discovery, doctor, snapshot, audit,
-  overview, portfolio, standard reports, and realtime reads only.
+  strict tool allowlist covers the read-only capabilities described below and
+  contains no mutation operation.
 - Service-account file permission and Git-repository placement warnings in
   setup and doctor.
 - A beginner-friendly AI connection guide with the exact local commands,
   privacy boundary, and optional OpenAI Secure MCP Tunnel explanation.
+- Property-aware report field discovery and compatibility checks, saved YAML
+  recipes, bounded one-off custom reports, recursive boolean/list/null/numeric
+  filters, and atomic streaming CSV exports up to an explicit hard limit.
+- Deterministic `health` checks for traffic and key-event drops, expected
+  events, acquisition quality, Google thresholding/sampling, quota, and
+  configuration drift.
+- Generalized portfolio reports and health across all profiles with bounded
+  concurrency, profile labels, stable ordering, and isolated per-property
+  failures.
+- Experimental read-only governance snapshots and policy checks for Enhanced
+  Measurement, stream redaction, reporting identity, attribution, channel
+  groups, calculated metrics, event rules, and BigQuery links.
+- Experimental bounded, de-identified change history and portable aggregate
+  Data API quota-access reporting.
+- Optional fixed GA4 BigQuery Export recipes and aggregate ordered funnels
+  using the official client, a mandatory dry run and byte cap, parameterized
+  SQL, and bounded normalized results.
+- Expanded the local MCP allowlist to 21 strictly read-only tools, including
+  field discovery, compatible custom reports, health, generalized portfolio,
+  governance, and optional cost-capped BigQuery/funnel reads.
+- New Rails tasks and dedicated health, governance, and BigQuery/funnel
+  operator guides.
 
 ### Changed
 
@@ -39,6 +61,10 @@ configuration, and plan contracts.
   profile selections while still storing no key material.
 - Google transport errors preserve bounded structured reason, metadata, and
   status values so disabled-API guidance does not depend on English wording.
+- Saved and direct custom reports validate live property metadata and Google's
+  compatibility result before running.
+- Portfolio human and CSV output now includes property identity and optional
+  local labels.
 
 ### Fixed
 
@@ -51,6 +77,23 @@ configuration, and plan contracts.
 - Preserve both the beginning and ending of long human report cells so similar
   URLs remain visibly distinct.
 - Validate saved connection mappings against existing connection names.
+- Use each web stream—not the property root—for event create/edit rule reads,
+  and supply the required parent account when requesting change history.
+- Use non-360 aggregate Data Access fields so the default access query works
+  on ordinary GA4 properties.
+- Preserve a report definition's starting offset during paginated export.
+- Avoid false health findings when a configured percentage threshold is zero.
+- Reject malformed public BigQuery results and irrelevant null-filter options.
+- Validate configured realtime fields without sending them through the
+  standard-only compatibility endpoint.
+- Reject date flags on compatibility checks instead of accepting options the
+  Google compatibility request cannot use.
+- Refuse partial portfolio CSV output and reject BigQuery results whose actual
+  processed bytes exceed the configured cap.
+- Reject oversized Data API cells and responses that exceed the requested row
+  limit so malformed remote output cannot bypass a bounded report or export.
+- Reject compatibility responses that omit, duplicate, or substitute requested
+  fields instead of treating an incomplete Google response as compatible.
 
 ### Security
 
@@ -61,6 +104,10 @@ configuration, and plan contracts.
   Google network access or credential loading.
 - MCP input schemas are strict and bounded, tool errors are redacted, and
   unexpected exceptions do not expose internal details.
+- Change-history output omits actor email and full before/after resources.
+- Optional BigQuery support has no arbitrary-SQL entry point, uses only the
+  read-only OAuth scope, never returns funnel user identifiers, and applies
+  the configured billing cap to both dry-run and real query jobs.
 
 ## [0.2.0] - 2026-07-22
 

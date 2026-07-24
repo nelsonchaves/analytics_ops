@@ -94,4 +94,65 @@ RSpec.describe AnalyticsOps::Portfolio do
       an_object_having_attributes(date_ranges: ranges)
     )
   end
+
+  it "runs a report with bounded concurrency and isolates per-profile failures" do
+    client_a = build_desired_state(
+      profile: "client_a",
+      property_id: "111111111",
+      labels: { "client" => "A" }
+    )
+    client_b = build_desired_state(
+      profile: "client_b",
+      property_id: "222222222",
+      labels: { "client" => "B" }
+    )
+    document = AnalyticsOps::Configuration::Document.new(
+      version: 1,
+      profiles: { "client_b" => client_b, "client_a" => client_a }
+    )
+    allow(AnalyticsOps::Configuration).to receive(:load).and_return(document)
+    report = AnalyticsOps::Reports::Result.new(
+      name: "traffic_acquisition",
+      kind: "standard",
+      dimension_headers: [],
+      metric_headers: ["sessions"],
+      rows: [{ "sessions" => "10" }],
+      row_count: 1,
+      metadata: {}
+    )
+    workspaces = {
+      "client_a" => double("ClientA", report: report),
+      "client_b" => double("ClientB")
+    }
+    allow(workspaces.fetch("client_b")).to receive(:report)
+      .and_raise(AnalyticsOps::AuthorizationError, "authorization=Bearer never-show")
+    portfolio = described_class.new(
+      config: "/tmp/fake-portfolio.yml",
+      service_account_loader: ->(**) { instance_double(AnalyticsOps::ServiceAccount) },
+      workspace_loader: ->(profile:, **) { workspaces.fetch(profile) }
+    )
+
+    result = portfolio.report("traffic", concurrency: 2)
+
+    expect(result.entries.map(&:profile)).to eq(%w[client_a client_b])
+    expect(result.entries.first.labels).to eq("client" => "A")
+    expect(result.entries.first.status).to eq("ok")
+    expect(result.entries.last.status).to eq("error")
+    expect(result.entries.last.error.fetch("type")).to eq("AuthorizationError")
+    expect(result.entries.last.error.fetch("message")).to include("[REDACTED]")
+    expect(result.to_h.to_s).not_to include("never-show")
+    expect(result).not_to be_success
+  end
+
+  it "strictly validates collection identity and concurrency" do
+    expect do
+      described_class::Collection.new(kind: "report", name: "../unsafe", entries: [], date_ranges: [])
+    end.to raise_error(ArgumentError, /Invalid portfolio collection/)
+
+    portfolio = described_class.new(config: "/tmp/fake-portfolio.yml")
+    expect { portfolio.report("traffic", concurrency: 0) }
+      .to raise_error(AnalyticsOps::InvalidRequestError, /between 1 and 8/)
+    expect { portfolio.report("../unsafe") }
+      .to raise_error(AnalyticsOps::InvalidRequestError, /name is invalid/)
+  end
 end

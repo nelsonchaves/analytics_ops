@@ -99,7 +99,8 @@ snapshot and replan so remote state is reconciled first.
 ## Drift status 2
 
 This is expected automation behavior, not a crash. `audit` and `verify`
-return 2 when managed state differs or a drift finding remains.
+return 2 when managed state differs or a drift finding remains. `health` and
+`governance` also return 2 when they find a configured issue.
 
 ## Stale plan (exit 79)
 
@@ -115,6 +116,13 @@ generate a new plan. Do not rerun the old plan.
 
 ## A custom report fails
 
+Find the exact property-aware names and check compatibility:
+
+```bash
+analytics-ops fields event
+analytics-ops compatibility REPORT_NAME
+```
+
 Confirm every requested dimension and metric is compatible and registered.
 Event-scoped custom fields use names such as
 `customEvent:calculator_slug`. Standard reports require a date range;
@@ -128,8 +136,34 @@ Date shortcuts are strict:
 
 - use `--last DAYS`, or use `--from YYYY-MM-DD --to YYYY-MM-DD`
 - do not combine the two forms
-- use them only with `report`, `overview`, or `portfolio`
+- use them only with date-aware read commands
 - `--compare` uses the immediately preceding period of the same length
+
+## Governance or access is unavailable
+
+Governance uses Alpha Admin methods. Confirm the installed client with
+`analytics-ops doctor` and remember that Google can change Alpha behavior.
+
+The aggregate `access` command requires the service-account identity to be a
+GA4 Administrator. Normal Viewer/Editor reporting still works when this
+special command is denied. The `changes` command is read-only but Google
+requires the Analytics edit scope for it.
+
+## A BigQuery report or funnel fails
+
+Normal Analytics reports do not need BigQuery. For the optional feature,
+confirm:
+
+- `google-cloud-bigquery ~> 1.64` is in the application's bundle
+- the GA4 BigQuery export has created `events_YYYYMMDD` tables
+- the configured project, dataset, and location are correct
+- the service account can create query jobs and read the dataset
+- the BigQuery API is enabled
+- `maximum_bytes_billed` is high enough for the selected period
+
+A quota error before execution can mean the dry-run estimate exceeded your
+configured cap. Shorten the date range or deliberately review the cap; do not
+remove it. See [BigQuery reports and funnels](bigquery.md).
 
 ## Rails setup or task cannot find a profile
 
@@ -156,6 +190,7 @@ First prove the local command is healthy:
 
 ```bash
 analytics-ops doctor
+analytics-ops reports
 analytics-ops mcp --config /absolute/path/to/config/analytics_ops.yml
 ```
 

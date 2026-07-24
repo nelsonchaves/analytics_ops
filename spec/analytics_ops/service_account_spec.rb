@@ -21,17 +21,20 @@ RSpec.describe AnalyticsOps::ServiceAccount do
     path
   end
 
-  it "loads only a Google service-account key and requests bounded read or edit scopes" do
+  it "loads only a Google service-account key and requests bounded scopes for each adapter" do
     Dir.mktmpdir("analytics-ops-service-account") do |directory|
       identity = described_class.new(write_service_account(directory))
 
       read = identity.send(:credentials, access: :read)
       edit = identity.send(:credentials, access: :edit)
+      bigquery = identity.send(:credentials, access: :bigquery)
 
       expect(read).to be_a(Google::Auth::ServiceAccountCredentials)
       expect(Array(read.scope)).to eq([described_class::READ_SCOPE])
       expect(Array(edit.scope)).to contain_exactly(described_class::READ_SCOPE, described_class::EDIT_SCOPE)
-      expect { identity.send(:credentials, access: :unknown) }.to raise_error(ArgumentError, /:read or :edit/)
+      expect(Array(bigquery.scope)).to eq([described_class::BIGQUERY_SCOPE])
+      expect { identity.send(:credentials, access: :unknown) }
+        .to raise_error(ArgumentError, /:read, :edit, or :bigquery/)
     end
   end
 

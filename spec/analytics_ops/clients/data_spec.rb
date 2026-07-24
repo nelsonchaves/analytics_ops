@@ -279,6 +279,16 @@ RSpec.describe AnalyticsOps::Clients::Data do
       .to raise_error(AnalyticsOps::RemoteError, /invalid row count/)
   end
 
+  it "rejects remote rows beyond the requested limit" do
+    rows = Array.new(standard_definition.limit + 1, standard_response.fetch(:rows).first)
+    allow(client).to receive(:run_report).and_return(
+      standard_response.merge(rows:, row_count: rows.length)
+    )
+
+    expect { adapter.run("123456789", standard_definition) }
+      .to raise_error(AnalyticsOps::RemoteError, /more rows than the requested limit/)
+  end
+
   it "rejects malformed quota counters instead of reporting zero" do
     malformed = standard_response.merge(
       property_quota: { tokens_per_day: { consumed: "12", remaining: 10 } }
@@ -323,5 +333,137 @@ RSpec.describe AnalyticsOps::Clients::Data do
       )
       expect(message).not_to include("concrete_volume", "42")
     end
+  end
+
+  it "translates recursive, in-list, between, and null filters through official contracts" do
+    definition = AnalyticsOps::Reports::Definition.new(
+      name: "advanced",
+      kind: "standard",
+      dimensions: %w[country eventName],
+      metrics: %w[eventCount],
+      date_ranges: [{ "start_date" => "7daysAgo", "end_date" => "yesterday" }],
+      dimension_filter: {
+        "and" => [
+          { "field" => "country", "in_list" => %w[US CA] },
+          { "not" => { "field" => "eventName", "null" => true } }
+        ]
+      },
+      metric_filter: { "field" => "eventCount", "between" => [1, 10] }
+    )
+    captured = nil
+    allow(client).to receive(:run_report) do |request|
+      captured = request
+      {
+        dimension_headers: [{ name: "country" }, { name: "eventName" }],
+        metric_headers: [{ name: "eventCount" }],
+        rows: [],
+        row_count: 0
+      }
+    end
+
+    adapter.run("123456789", definition)
+    require "google/analytics/data/v1beta"
+    request = Google::Analytics::Data::V1beta::RunReportRequest.new(captured)
+
+    expect(request.dimension_filter.and_group.expressions.first.filter.in_list_filter.values).to eq(%w[US CA])
+    expect(request.dimension_filter.and_group.expressions.last.not_expression.filter.empty_filter).not_to be_nil
+    expect(request.metric_filter.filter.between_filter.from_value.int64_value).to eq(1)
+    expect(request.metric_filter.filter.between_filter.to_value.int64_value).to eq(10)
+  end
+
+  it "normalizes and caches property metadata without exposing Google objects" do
+    request = nil
+    allow(client).to receive(:get_metadata) do |value|
+      request = value
+      {
+        dimensions: [{
+          api_name: "eventName",
+          ui_name: "Event name",
+          description: "The event name",
+          category: "Event",
+          custom_definition: false,
+          deprecated_api_names: []
+        }],
+        metrics: [{
+          api_name: "eventCount",
+          ui_name: "Event count",
+          description: "Events",
+          category: "Event",
+          custom_definition: false,
+          deprecated_api_names: [],
+          type: :TYPE_INTEGER,
+          expression: "",
+          blocked_reasons: []
+        }]
+      }
+    end
+
+    metadata = adapter.metadata("123456789")
+    require "google/analytics/data/v1beta"
+    official = Google::Analytics::Data::V1beta::GetMetadataRequest.new(request)
+
+    expect(metadata.dimensions.first).to be_a(AnalyticsOps::Reports::Field)
+    expect(metadata.metrics.first.data_type).to eq("type_integer")
+    expect(official.name).to eq("properties/123456789/metadata")
+    expect(metadata.search("event", kind: "metric").map(&:api_name)).to eq(["eventCount"])
+    expect { metadata.search(123) }.to raise_error(AnalyticsOps::InvalidRequestError, /printable string/)
+    expect(client).to have_received(:get_metadata).once
+    expect(adapter.metadata("123456789")).to equal(metadata)
+  end
+
+  it "normalizes property-aware compatibility results" do
+    definition = AnalyticsOps::Reports::Definition.new(
+      name: "custom",
+      kind: "standard",
+      dimensions: ["eventName"],
+      metrics: ["eventCount"],
+      date_ranges: [{ "start_date" => "7daysAgo", "end_date" => "yesterday" }]
+    )
+    request = nil
+    allow(client).to receive(:check_compatibility) do |value|
+      request = value
+      {
+        dimension_compatibilities: [{
+          dimension_metadata: { api_name: "eventName" },
+          compatibility: :COMPATIBLE
+        }],
+        metric_compatibilities: [{
+          metric_metadata: { api_name: "eventCount" },
+          compatibility: :INCOMPATIBLE
+        }]
+      }
+    end
+
+    compatibility = adapter.check_compatibility("123456789", definition)
+    require "google/analytics/data/v1beta"
+    official = Google::Analytics::Data::V1beta::CheckCompatibilityRequest.new(request)
+
+    expect(compatibility.compatible).to be(false)
+    expect(official.property).to eq("properties/123456789")
+    expect(official.dimensions.first.name).to eq("eventName")
+    expect(official.metrics.first.name).to eq("eventCount")
+    expect(compatibility.metrics.first).to eq(
+      "api_name" => "eventCount", "compatibility" => "incompatible"
+    )
+  end
+
+  it "rejects compatibility results that omit requested fields" do
+    allow(client).to receive(:check_compatibility).and_return(
+      dimension_compatibilities: [],
+      metric_compatibilities: [{
+        metric_metadata: { api_name: "eventCount" },
+        compatibility: :COMPATIBLE
+      }]
+    )
+    definition = AnalyticsOps::Reports::Definition.new(
+      name: "custom",
+      kind: "standard",
+      dimensions: ["eventName"],
+      metrics: ["eventCount"],
+      date_ranges: [{ "start_date" => "7daysAgo", "end_date" => "yesterday" }]
+    )
+
+    expect { adapter.check_compatibility("123456789", definition) }
+      .to raise_error(AnalyticsOps::RemoteError, /do not match the request/)
   end
 end

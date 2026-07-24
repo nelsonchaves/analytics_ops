@@ -41,11 +41,21 @@ settings only after reviewing the configuration guide.
 bin/rake analytics:doctor
 bin/rake analytics:overview
 bin/rake analytics:portfolio
+bin/rake analytics:health
+bin/rake analytics:governance
+bin/rake analytics:access
 bin/rake analytics:audit
 bin/rake analytics:plan
 bin/rake analytics:verify
 bin/rake 'analytics:report[traffic_acquisition]'
+bin/rake 'analytics:raw[event_counts]'
+bin/rake 'analytics:funnel[checkout]'
 ```
+
+`raw` and `funnel` require the optional BigQuery configuration and
+`google-cloud-bigquery` dependency. `governance` and `access` are experimental
+read-only Admin API tasks. See [Governance checks](governance.md) and
+[BigQuery reports and funnels](bigquery.md).
 
 `analytics:plan` writes `tmp/analytics_ops-plan.json`. Override task inputs
 without changing application code:

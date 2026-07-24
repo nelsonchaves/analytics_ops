@@ -81,4 +81,18 @@ RSpec.describe AnalyticsOps::Reports::Result do
       )
     end.to raise_error(AnalyticsOps::RemoteError, /valid UTF-8/)
   end
+
+  it "rejects oversized remote cells before output rendering" do
+    expect do
+      described_class.new(
+        name: "example",
+        kind: "standard",
+        dimension_headers: [],
+        metric_headers: ["eventCount"],
+        rows: [{ "eventCount" => "x" * (described_class::MAX_CELL_BYTES + 1) }],
+        row_count: 1,
+        metadata: {}
+      )
+    end.to raise_error(AnalyticsOps::RemoteError, /bounded valid UTF-8/)
+  end
 end

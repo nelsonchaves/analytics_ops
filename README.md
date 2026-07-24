@@ -38,11 +38,13 @@ After setup, everyday use stays short:
 analytics-ops report traffic --last 7
 analytics-ops overview --compare
 analytics-ops portfolio
+analytics-ops health
 ```
 
 `--last`, `--from`, `--to`, and `--compare` make date changes easy.
 `portfolio` shows users, sessions, and key events across every configured
-property.
+property. `health` checks traffic, expected events, attribution quality,
+quota, and configuration drift without changing GA4.
 
 ## Google Analytics setup (first time only)
 
@@ -264,7 +266,41 @@ analytics-ops overview
 
 The selected profile and its named Google connection are remembered for this
 configuration. Nothing secret enters the YAML. Use `analytics-ops portfolio`
-for one read-only totals table across all configured properties.
+for one read-only totals table across all configured properties, or:
+
+```bash
+analytics-ops portfolio report traffic
+analytics-ops portfolio health
+```
+
+Those commands isolate per-property failures and use bounded concurrency.
+Optional profile labels make client and brand results easier to identify.
+
+## Custom reports without Ruby
+
+Discover valid property-specific fields, then run a report:
+
+```bash
+analytics-ops reports
+analytics-ops fields event
+analytics-ops report custom \
+  --dimension eventName \
+  --metric eventCount \
+  --where eventName=purchase \
+  --last 7
+```
+
+Saved report recipes can include nested filters and ordering in
+`config/analytics_ops.yml`. Large exports use explicit bounded pagination:
+
+```bash
+analytics-ops report traffic \
+  --all \
+  --max-rows 100000 \
+  --output tmp/traffic.csv
+```
+
+See [Reports](docs/reports.md) and [Analytics health](docs/health.md).
 
 ## Ask ChatGPT, Codex, or Claude
 
@@ -274,10 +310,12 @@ Analytics Ops includes a local MCP server with read-only tools only:
 analytics-ops mcp --config /absolute/path/to/config/analytics_ops.yml
 ```
 
-It can list properties, audit configuration, and read overviews, portfolios,
-reports, and realtime events. It has no `plan`, `apply`, create, update, or
-delete tool. See [ChatGPT, Codex, and Claude](docs/ai-connections.md) for the
-copy-and-paste connection commands and the data-sharing boundary.
+It can list properties and report fields, audit configuration and governance,
+check health, and read overviews, portfolios, saved or custom reports,
+realtime events, and explicitly configured BigQuery/funnel results. It has no
+`plan`, `apply`, create, update, or delete tool. See
+[ChatGPT, Codex, and Claude](docs/ai-connections.md) for the copy-and-paste
+connection commands and the data-sharing boundary.
 
 ## The safe change workflow
 
@@ -317,18 +355,29 @@ what failed, and what remains.
 | `analytics-ops discover` | List accessible accounts, properties, and streams without configuration | No |
 | `analytics-ops overview` | Show five useful reports in one bounded batch | No |
 | `analytics-ops portfolio` | Compare totals across every configured property | No |
+| `analytics-ops portfolio report NAME` | Run one report across configured properties | No |
+| `analytics-ops portfolio health` | Check every configured property with isolated failures | No |
+| `analytics-ops health` | Check traffic, events, attribution quality, quota, and drift | No |
 | `analytics-ops snapshot` | Print normalized managed remote state | No |
 | `analytics-ops audit` | Show drift without writing a plan file | No |
 | `analytics-ops plan --output FILE` | Review and save deterministic changes | No |
 | `analytics-ops apply FILE` | Apply one reviewed, non-stale plan | **Yes** |
 | `analytics-ops verify` | Check convergence | No |
 | `analytics-ops report NAME` | Run a built-in standard report | No |
+| `analytics-ops reports` | List built-in and saved report recipes | No |
+| `analytics-ops fields SEARCH` | Find property-aware dimensions and metrics | No |
+| `analytics-ops compatibility NAME` | Check whether a report's fields work together | No |
 | `analytics-ops realtime` | Run the realtime-events report | No |
+| `analytics-ops governance` | Audit broader Alpha GA4 settings | No |
+| `analytics-ops changes` | Read de-identified recent configuration changes | No |
+| `analytics-ops access` | Read aggregate Data API access-quota usage | No |
+| `analytics-ops raw NAME` | Run an optional fixed, cost-capped BigQuery recipe | No |
+| `analytics-ops funnel NAME` | Run an optional aggregate ordered funnel | No |
 | `analytics-ops mcp` | Start the strictly read-only local AI connection | No |
 | `analytics-ops schema --format json` | Print the configuration schema | No |
 
-Use `--json` or `--format json` for automation. CSV is available only for
-individual reports:
+Use `--json` or `--format json` for automation. CSV is available for report
+results, portfolio reports, and optional BigQuery/funnel results:
 
 ```bash
 bundle exec analytics-ops report landing-pages --csv
@@ -379,6 +428,9 @@ comparison = workspace.report("traffic", date_ranges: ranges)
 
 overview = workspace.overview
 puts overview.report("overview_totals").rows
+
+health = workspace.health
+puts health.findings.map(&:message)
 ```
 
 Loading the gem, loading YAML, and booting Rails do not contact Google.
@@ -398,6 +450,8 @@ bundle exec analytics-ops setup \
 bin/rake analytics:doctor
 bin/rake analytics:overview
 bin/rake analytics:portfolio
+bin/rake analytics:health
+bin/rake analytics:governance
 bin/rake 'analytics:report[traffic_acquisition]'
 ```
 
@@ -412,8 +466,10 @@ boot-time network calls. See [Rails integration](docs/rails.md).
   it never copies keys, tokens, or report rows.
 - It does not delete accounts, properties, streams, or unmanaged resources.
 - It does not claim to manage settings that Google exposes only in the UI.
-- Experimental declarations are findings only in version 0.3.0; they are not
-  silently applied through Alpha APIs.
+- Experimental governance features are read-only and never enter ordinary
+  plans or apply.
+- Optional BigQuery support runs only fixed `SELECT` recipes behind a required
+  dry run and byte cap; it does not accept arbitrary SQL.
 
 ## Documentation
 
@@ -423,7 +479,10 @@ boot-time network calls. See [Rails integration](docs/rails.md).
 | [Live smoke test](docs/live-smoke-test.md) | Real-app read-only verification and release gate |
 | [Configuration](docs/configuration.md) | Complete strict YAML contract |
 | [Commands](docs/commands.md) | CLI syntax, formats, and exit statuses |
-| [Reports](docs/reports.md) | Built-in recipes and GA reporting limitations |
+| [Reports](docs/reports.md) | Built-in, saved, custom, and exported reports |
+| [Analytics health](docs/health.md) | Deterministic traffic and data-quality checks |
+| [Governance](docs/governance.md) | Experimental read-only Admin checks |
+| [BigQuery and funnels](docs/bigquery.md) | Optional cost-capped raw-data recipes |
 | [ChatGPT, Codex, and Claude](docs/ai-connections.md) | Strictly read-only local AI connection |
 | [Rails](docs/rails.md) | Generator and Rake tasks |
 | [Safety](docs/safety.md) | Plans, stale-state protection, rollback, and credentials |

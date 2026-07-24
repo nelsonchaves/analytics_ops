@@ -42,13 +42,19 @@ Analytics Ops:
 - never logs report results automatically
 - exposes only read-only, non-destructive tools through MCP and has no AI
   mutation tool
+- validates custom report fields against live property metadata and
+  compatibility before execution
+- omits actor email and full resource bodies from change-history output
+- allows only fixed optional BigQuery SELECT recipes, with a dry run,
+  mandatory byte cap, bounded rows, and no arbitrary SQL input
 - has no telemetry, private-key/token store, database, or browser injection
 - publishes through RubyGems Trusted Publishing without a stored API key
 
 Plan files still describe operational configuration and are created with mode
-0600. Report output may contain sensitive aggregate data and should be handled
-under the operator's data policy. MCP tool results are sent to the connected
-AI provider; credentials and saved key paths are not.
+0600. Report, governance, BigQuery, and funnel output may contain sensitive
+aggregate data and should be handled under the operator's data policy. MCP
+tool results are sent to the connected AI provider; credentials and saved key
+paths are not.
 
 ## Operator responsibilities
 

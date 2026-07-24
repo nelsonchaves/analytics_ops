@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "tmpdir"
+
 RSpec.describe AnalyticsOps::Workspace do
   let(:admin) { instance_double(AnalyticsOps::Clients::Admin) }
   let(:data) { instance_double(AnalyticsOps::Clients::Data) }
@@ -73,6 +75,49 @@ RSpec.describe AnalyticsOps::Workspace do
     allow(data).to receive(:run).with("123456789", definition).and_return(realtime_result)
 
     expect(workspace.realtime).to equal(realtime_result)
+  end
+
+  it "validates configured realtime fields without using standard-report compatibility" do
+    definition = AnalyticsOps::Reports::Definition.new(
+      name: "live_events",
+      kind: "realtime",
+      dimensions: ["eventName"],
+      metrics: ["eventCount"]
+    )
+    configured = build_desired_state(reports: { "live_events" => definition })
+    target = described_class.new(desired_state: configured, admin:, data:)
+    metadata = AnalyticsOps::Reports::Metadata.new(
+      property_id: "123456789",
+      dimensions: [
+        AnalyticsOps::Reports::Field.new(
+          api_name: "eventName", ui_name: "Event name", description: "", category: "Event",
+          kind: "dimension", custom_definition: false, deprecated_api_names: [], data_type: nil,
+          expression: nil, blocked_reasons: []
+        )
+      ],
+      metrics: [
+        AnalyticsOps::Reports::Field.new(
+          api_name: "eventCount", ui_name: "Event count", description: "", category: "Event",
+          kind: "metric", custom_definition: false, deprecated_api_names: [], data_type: "type_integer",
+          expression: nil, blocked_reasons: []
+        )
+      ]
+    )
+    realtime_result = AnalyticsOps::Reports::Result.new(
+      name: "live_events",
+      kind: "realtime",
+      dimension_headers: ["eventName"],
+      metric_headers: ["eventCount"],
+      rows: [],
+      row_count: 0,
+      metadata: {}
+    )
+    allow(data).to receive(:metadata).with("123456789").and_return(metadata)
+    allow(data).to receive(:check_compatibility)
+    allow(data).to receive(:run).with("123456789", definition).and_return(realtime_result)
+
+    expect(target.realtime("live_events")).to equal(realtime_result)
+    expect(data).not_to have_received(:check_compatibility)
   end
 
   it "returns a gem-owned immutable batched overview" do
@@ -173,5 +218,148 @@ RSpec.describe AnalyticsOps::Workspace do
       timeout: nil,
       logger: nil
     )
+  end
+
+  it "runs configured reports only after property-aware metadata and compatibility checks" do
+    definition = AnalyticsOps::Reports::Definition.new(
+      name: "saved_events",
+      kind: "standard",
+      dimensions: ["eventName"],
+      metrics: ["eventCount"],
+      date_ranges: AnalyticsOps::Reports::Catalog::STANDARD_DATE_RANGE
+    )
+    configured = build_desired_state(reports: { "saved_events" => definition })
+    target = described_class.new(desired_state: configured, admin:, data:)
+    metadata = AnalyticsOps::Reports::Metadata.new(
+      property_id: "123456789",
+      dimensions: [
+        AnalyticsOps::Reports::Field.new(
+          api_name: "eventName", ui_name: "Event name", description: "", category: "Event",
+          kind: "dimension", custom_definition: false, deprecated_api_names: [], data_type: nil,
+          expression: nil, blocked_reasons: []
+        )
+      ],
+      metrics: [
+        AnalyticsOps::Reports::Field.new(
+          api_name: "eventCount", ui_name: "Event count", description: "", category: "Event",
+          kind: "metric", custom_definition: false, deprecated_api_names: [], data_type: "type_integer",
+          expression: nil, blocked_reasons: []
+        )
+      ]
+    )
+    compatible = AnalyticsOps::Reports::Compatibility.new(
+      report_name: "saved_events",
+      dimensions: [{ "api_name" => "eventName", "compatibility" => "compatible" }],
+      metrics: [{ "api_name" => "eventCount", "compatibility" => "compatible" }]
+    )
+    saved_result = AnalyticsOps::Reports::Result.new(
+      name: "saved_events",
+      kind: "standard",
+      dimension_headers: ["eventName"],
+      metric_headers: ["eventCount"],
+      rows: [],
+      row_count: 0,
+      metadata: {}
+    )
+    allow(data).to receive(:metadata).with("123456789").and_return(metadata)
+    allow(data).to receive(:check_compatibility).with("123456789", definition).and_return(compatible)
+    allow(data).to receive(:run).with("123456789", definition).and_return(saved_result)
+
+    expect(target.report("saved_events")).to equal(saved_result)
+    expect(target.report_recipes.recipes.map(&:name)).to include("saved_events", "traffic_acquisition")
+    expect(data).to have_received(:metadata).once
+    expect(data).to have_received(:check_compatibility).once
+  end
+
+  it "streams bounded report pages to an atomic mode-0600 CSV export" do
+    definition = AnalyticsOps::Reports::Catalog.fetch("traffic_acquisition")
+    first = AnalyticsOps::Reports::Result.new(
+      name: definition.name,
+      kind: "standard",
+      dimension_headers: definition.dimensions,
+      metric_headers: definition.metrics,
+      rows: [
+        {
+          "sessionDefaultChannelGroup" => "Organic Search",
+          "sessionSource" => "google",
+          "sessionMedium" => "organic",
+          "sessions" => "10",
+          "totalUsers" => "8",
+          "keyEvents" => "2"
+        }
+      ],
+      row_count: 2,
+      metadata: {}
+    )
+    second = AnalyticsOps::Reports::Result.new(
+      name: definition.name,
+      kind: "standard",
+      dimension_headers: definition.dimensions,
+      metric_headers: definition.metrics,
+      rows: [
+        {
+          "sessionDefaultChannelGroup" => "Direct",
+          "sessionSource" => "(direct)",
+          "sessionMedium" => "(none)",
+          "sessions" => "5",
+          "totalUsers" => "4",
+          "keyEvents" => "1"
+        }
+      ],
+      row_count: 2,
+      metadata: {}
+    )
+    requested_pages = []
+    responses = [first, second]
+    allow(data).to receive(:run) do |_property_id, requested|
+      requested_pages << requested
+      responses.shift
+    end
+
+    Dir.mktmpdir("analytics-ops-export") do |directory|
+      path = File.join(directory, "traffic.csv")
+      receipt = workspace.export_report("traffic", path:, page_size: 1, max_rows: 2)
+
+      expect(receipt.rows).to eq(2)
+      expect(File.stat(path).mode & 0o777).to eq(0o600)
+      expect(File.readlines(path).length).to eq(3)
+      expect(data).to have_received(:run).twice
+      expect(requested_pages.map { |page| [page.offset, page.limit] }).to eq([[0, 1], [1, 1]])
+    end
+  end
+
+  it "injects the optional BigQuery adapter and never loads it for ordinary reports" do
+    bigquery = double("BigQuery")
+    settings = {
+      "project_id" => "example-project",
+      "dataset" => "analytics_123456789",
+      "location" => "US",
+      "maximum_bytes_billed" => 1_000,
+      "experimental" => true
+    }
+    configured = build_desired_state(bigquery: settings)
+    raw_result = AnalyticsOps::BigQuery::Result.new(
+      name: "event_counts",
+      headers: [],
+      rows: [],
+      bytes_processed: 0,
+      maximum_bytes_billed: 1_000
+    )
+    allow(bigquery).to receive(:run).and_return(raw_result)
+    target = described_class.new(desired_state: configured, admin:, data:, bigquery:)
+
+    expect(target.raw_report("event_counts")).to equal(raw_result)
+    expect(bigquery).to have_received(:run).with(
+      an_object_having_attributes(name: "event_counts", start_suffix: match(/\A\d{8}\z/))
+    )
+  end
+
+  it "rejects health ranges that cannot provide a current/previous comparison" do
+    allow(data).to receive(:batch)
+
+    expect do
+      workspace.health(date_ranges: [{ "start_date" => "7daysAgo", "end_date" => "yesterday" }])
+    end.to raise_error(AnalyticsOps::InvalidRequestError, /current and previous/)
+    expect(data).not_to have_received(:batch)
   end
 end

@@ -12,7 +12,7 @@ module AnalyticsOps
         server.define_tool(
           name: "analytics_run_report",
           title: "Run Analytics Report",
-          description: "Use this to run one safe built-in GA4 standard report for the selected profile.",
+          description: "Use this to run one safe built-in or configured GA4 standard report for the selected profile.",
           input_schema: standard_report_schema,
           output_schema: OBJECT_OUTPUT,
           annotations: READ_ONLY_ANNOTATIONS
@@ -40,8 +40,8 @@ module AnalyticsOps
           properties: PROFILE_INPUT.fetch(:properties).merge(PERIOD_PROPERTIES).merge(
             report: {
               type: "string",
-              enum: STANDARD_REPORTS,
-              description: "Built-in report name."
+              pattern: "^[a-z][a-z0-9_-]{0,63}$",
+              description: "Built-in or configured report name."
             }
           )
         }

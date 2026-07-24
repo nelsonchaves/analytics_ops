@@ -118,6 +118,21 @@ RSpec.describe AnalyticsOps::Setup do
     )
   end
 
+  it "recognizes a structured disabled-API reason regardless of its scalar representation" do
+    connection = instance_double(AnalyticsOps::Connection, properties: [account_with(property)])
+    allow(connection).to receive(:verify)
+      .and_raise(AnalyticsOps::RemoteError.new("Google rejected the request", remote_reason: :service_disabled))
+
+    expect do
+      described_class.new(
+        connection:,
+        config: "config/analytics_ops.yml",
+        profile: "production",
+        property_id: "123456789"
+      ).call
+    end.to raise_error(AnalyticsOps::RemoteError, /Enable Google Analytics Admin API/)
+  end
+
   it "does not guess API status by matching translated English message text" do
     connection = instance_double(AnalyticsOps::Connection, properties: [account_with(property)])
     original = AnalyticsOps::RemoteError.new("The API may be disabled, but no structured reason was provided")

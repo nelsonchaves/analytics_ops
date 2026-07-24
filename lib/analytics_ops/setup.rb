@@ -140,7 +140,7 @@ module AnalyticsOps
     end
 
     def api_disabled?(error)
-      DISABLED_API_REASONS.include?(error.remote_reason)
+      DISABLED_API_REASONS.include?(error.remote_reason.to_s.upcase)
     end
 
     def raise_disabled_api!

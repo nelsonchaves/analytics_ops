@@ -111,6 +111,22 @@ Analytics Ops still requires a saved plan, explicit confirmation, and a fresh
 matching snapshot before any apply. Merely configuring an Editor identity
 does not cause writes.
 
+Google also requires the edit scope to read configuration change history.
+`analytics-ops changes` uses an edit-scoped Admin client but contains no
+mutation call. Its result omits actor email and full before/after resource
+bodies.
+
+## Optional BigQuery access
+
+Normal Analytics commands never request a BigQuery scope. When a configured
+`raw` report or funnel runs, the optional adapter requests only
+`bigquery.readonly`.
+
+OAuth scope and Cloud IAM are separate. The service account also needs narrow
+permission to create query jobs in the configured project and read the GA4
+export dataset. It does not need Cloud Owner or Editor. See
+[BigQuery reports and funnels](bigquery.md).
+
 ## Automation
 
 Use the same service-account setup non-interactively:

@@ -3,12 +3,19 @@
 # Official Admin API boundary.
 
 require_relative "admin_normalization"
+require_relative "admin_resource_normalization"
+require_relative "admin_governance_normalization"
+require_relative "admin_governance"
+require "time"
 
 module AnalyticsOps
   module Clients
     # Narrow adapter around Google's generated Admin client.
     class Admin
       include AdminNormalization
+      include AdminResourceNormalization
+      include AdminGovernanceNormalization
+      include AdminGovernance
 
       PACKAGE_REQUIREMENT = Gem::Requirement.new("~> 0.8.0")
       RETENTION_TO_GOOGLE = {
@@ -30,7 +37,18 @@ module AnalyticsOps
         "data_retention" => :update_data_retention_settings,
         "key_events" => :create_key_event,
         "custom_dimensions" => :create_custom_dimension,
-        "custom_metrics" => :create_custom_metric
+        "custom_metrics" => :create_custom_metric,
+        "enhanced_measurement_audit" => :get_enhanced_measurement_settings,
+        "data_redaction_audit" => :get_data_redaction_settings,
+        "reporting_identity_audit" => :get_reporting_identity_settings,
+        "attribution_audit" => :get_attribution_settings,
+        "channel_group_audit" => :list_channel_groups,
+        "calculated_metric_audit" => :list_calculated_metrics,
+        "event_create_rule_audit" => :list_event_create_rules,
+        "event_edit_rule_audit" => :list_event_edit_rules,
+        "bigquery_link_audit" => :list_big_query_links,
+        "change_history" => :search_change_history_events,
+        "access_report" => :run_access_report
       }.freeze
 
       def initialize(client: nil, service_account: nil, access: :read, transport: :grpc, timeout: nil, logger: nil)
@@ -176,6 +194,13 @@ module AnalyticsOps
         translate_errors { response.respond_to?(:to_a) ? response.to_a : Array(response) }
       end
 
+      def list_first(method_name, request, limit)
+        response = invoke(method_name, request)
+        translate_errors do
+          response.respond_to?(:first) ? response.first(limit) : Array(response).first(limit)
+        end
+      end
+
       def get(method_name, request)
         invoke(method_name, request)
       end
@@ -197,7 +222,8 @@ module AnalyticsOps
       end
 
       def request_resource(request)
-        request[:name] || request[:parent] || request.dig(:data_stream, :name) ||
+        request[:name] || request[:parent] || request[:property] || request[:entity] ||
+          request.dig(:data_stream, :name) ||
           request.dig(:data_retention_settings, :name)
       end
 

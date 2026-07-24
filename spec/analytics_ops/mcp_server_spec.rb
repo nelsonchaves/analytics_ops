@@ -49,7 +49,18 @@ RSpec.describe AnalyticsOps::MCPServer do
       "analytics_overview",
       "analytics_run_report",
       "analytics_portfolio",
-      "analytics_realtime"
+      "analytics_realtime",
+      "analytics_list_reports",
+      "analytics_list_report_fields",
+      "analytics_check_report",
+      "analytics_run_custom_report",
+      "analytics_health",
+      "analytics_portfolio_report",
+      "analytics_portfolio_health",
+      "analytics_governance",
+      "analytics_access_report",
+      "analytics_run_bigquery_report",
+      "analytics_run_funnel"
     )
     expect(names.join(" ")).not_to match(/\b(?:apply|create|delete|mutate|plan|update)\b/)
     expect(tools).to all(
@@ -58,6 +69,8 @@ RSpec.describe AnalyticsOps::MCPServer do
           tool.dig("annotations", "destructiveHint") == false
       end
     )
+    health = tools.find { |tool| tool.fetch("name") == "analytics_health" }
+    expect(health.dig("inputSchema", "properties")).not_to have_key("compare")
   end
 
   it "does not load credentials, a workspace, or Google clients while starting" do
@@ -72,7 +85,7 @@ RSpec.describe AnalyticsOps::MCPServer do
       connection_loader:
     )
 
-    expect(request(server, "tools/list").dig("result", "tools").length).to eq(10)
+    expect(request(server, "tools/list").dig("result", "tools").length).to eq(21)
   end
 
   it "rejects unsafe local defaults before defining tools" do
@@ -197,6 +210,42 @@ RSpec.describe AnalyticsOps::MCPServer do
     expect(result.fetch("isError", false)).to be(false)
     expect(result.dig("structuredContent", "entries", 0, "profile")).to eq("production")
     expect(portfolio).to have_received(:overview).once
+  end
+
+  it "constructs a bounded custom report and leaves compatibility enforcement to the workspace" do
+    config_file do |config|
+      workspace = double("Workspace", report: { "rows" => [] })
+      server = described_class.new(
+        config:,
+        store: store,
+        service_account_loader: ->(**) { instance_double(AnalyticsOps::ServiceAccount) },
+        workspace_loader: ->(**) { workspace }
+      )
+
+      result = request(
+        server,
+        "tools/call",
+        "name" => "analytics_run_custom_report",
+        "arguments" => {
+          "dimensions" => ["eventName"],
+          "metrics" => ["eventCount"],
+          "filters" => [{ "field" => "eventName", "value" => "purchase" }],
+          "limit" => 50,
+          "last_days" => 7
+        }
+      ).fetch("result")
+
+      expect(result.fetch("isError", false)).to be(false)
+      expect(workspace).to have_received(:report).with(
+        an_object_having_attributes(
+          name: "ai_custom_report",
+          dimensions: ["eventName"],
+          metrics: ["eventCount"],
+          limit: 50,
+          dimension_filter: hash_including("value" => "purchase")
+        )
+      )
+    end
   end
 
   it "rejects unknown arguments before any workspace is loaded" do
