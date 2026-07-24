@@ -68,6 +68,8 @@ configuration, and plan contracts.
 
 ### Fixed
 
+- Declare CSV as an explicit runtime dependency for Ruby 3.4 and newer, where
+  it is no longer bundled as a default gem.
 - Show complete redacted before/after values during interactive apply instead
   of truncating the exact operation being approved.
 - Require `--non-interactive --yes` for JSON apply so prompts can never corrupt
