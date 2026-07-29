@@ -10,7 +10,7 @@ gemspec
 gem "irb"
 gem "rake", "~> 13.0"
 
-gem "rbs", "~> 4.0", require: false
+gem "rbs", "~> 4.1", require: false
 gem "rspec", "~> 3.0"
 
 gem "rubocop", "~> 1.21"
